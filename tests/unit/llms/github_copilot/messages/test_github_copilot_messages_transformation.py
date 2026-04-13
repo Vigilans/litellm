@@ -663,7 +663,7 @@ def test_github_copilot_anthropic_messages_validate_environment_normalizes_trail
     assert api_base == "https://api.business.githubcopilot.com"
 
 
-def test_github_copilot_config_disables_anthropic_beta_filtering():
+def test_github_copilot_config_disables_anthropic_beta_filtering(monkeypatch):
     """Copilot's /v1/messages is a native Anthropic passthrough, so injected
     anthropic-beta values (context_management, structured outputs, ...) must be
     forwarded verbatim. The default provider-scoped filter would drop them
@@ -672,6 +672,10 @@ def test_github_copilot_config_disables_anthropic_beta_filtering():
     from litellm.anthropic_beta_headers_manager import update_headers_with_filtered_beta
     from litellm.llms.azure_ai.anthropic.messages_transformation import AzureAnthropicMessagesConfig
 
+    monkeypatch.setattr(
+        "litellm.anthropic_beta_headers_manager._BETA_HEADERS_CONFIG",
+        {"github_copilot": {}, "provider_aliases": {}},
+    )
     config = GithubCopilotAnthropicMessagesConfig()
     assert config.should_filter_anthropic_beta_headers() is False
     assert AzureAnthropicMessagesConfig().should_filter_anthropic_beta_headers() is True
