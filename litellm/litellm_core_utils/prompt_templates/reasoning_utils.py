@@ -34,6 +34,8 @@ def extract_reasoning_content(message: Mapping[str, object]) -> tuple[str | None
     message_content: Final = message.get("content")
     if "reasoning_content" in message:
         return _provider_text_or_none(message["reasoning_content"]), _provider_text_or_none(message_content)
+    elif "reasoning_text" in message:
+        return _provider_text_or_none(message["reasoning_text"]), _provider_text_or_none(message_content)
     elif "reasoning" in message:
         return _provider_text_or_none(message["reasoning"]), _provider_text_or_none(message_content)
     elif isinstance(message_content, str):
