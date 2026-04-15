@@ -227,11 +227,19 @@ def _should_route_to_responses_api(
     deployment_model_info: object = None,
     stop_sequences: Sequence[str] | None = None,
     native_deferred_tools: bool = False,
+    model_info: dict | None = None,
 ) -> bool:
     """Return True when the request should use the Responses API path.
 
+    Routes to the Responses API when:
+    - The provider is in RESPONSES_API_PROVIDERS (e.g. openai), OR
+    - The deployment declares mode=responses in model_info (e.g. github_copilot
+      GPT models configured that way), OR
+    - The deployment's Responses mode is only lost because its provider prefix
+      was stripped
+
     Set ``litellm.use_chat_completions_url_for_anthropic_messages = True`` to
-    opt out and route OpenAI/Azure requests through chat/completions instead,
+    opt out and route requests through chat/completions instead,
     except on deployments with ``model_info.deferred_tools: native``.
     """
     if stop_sequences:
@@ -240,12 +248,15 @@ def _should_route_to_responses_api(
         return True
     if litellm.use_chat_completions_url_for_anthropic_messages:
         return False
+    effective_model_info: Final = deployment_model_info if deployment_model_info is not None else model_info
+    if isinstance(effective_model_info, Mapping) and effective_model_info.get("mode") == "responses":
+        return True
     if custom_llm_provider in RESPONSES_API_PROVIDERS:
         return True
     if custom_llm_provider is None or requested_model is None or resolved_model is None:
         return False
     return _responses_mode_is_lost_by_prefix_strip(
-        requested_model, resolved_model, custom_llm_provider, deployment_model_info
+        requested_model, resolved_model, custom_llm_provider, effective_model_info
     )
 
 
