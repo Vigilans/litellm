@@ -252,6 +252,7 @@ class DeploymentOptions:
     tag_regex: Sequence[str] | None = None
     max_file_size_mb: float | None = None
     silent_model: str | Sequence[str] | None = None
+    force_reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

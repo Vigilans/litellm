@@ -75,6 +75,7 @@ from ..utils import (
     ThinkingOffSwitch,
     current_messages_key_hash_stamp,
     deployment_base_model,
+    is_reasoning_auto_summary_enabled,
     litellm_logging_obj_from_kwargs,
     local_model_name,
     maps_bare_output_effort,
@@ -785,9 +786,11 @@ def _build_responses_kwargs(
             "mcp_servers",
             "cache_control",
             "inference_geo",
+            "force_reasoning_effort",
         }
         | (frozenset({"reasoning_effort"}) if client_effort_dropped or withholds_deployment_effort else frozenset())
     )
+    force_reasoning_effort: Final = forwarded_kwargs.get("force_reasoning_effort")
     for key, value in forwarded_kwargs.items():
         if key == "litellm_logging_obj" and value is not None:
             from litellm.litellm_core_utils.litellm_logging import (
@@ -823,6 +826,17 @@ def _build_responses_kwargs(
             *bridge_include,
             *(item for item in deployment_include if item not in bridge_include),
         ]
+
+    # Override reasoning effort if force_reasoning_effort is configured
+    if force_reasoning_effort:
+        current_reasoning: Final = responses_kwargs.get("reasoning")
+        if isinstance(current_reasoning, dict):
+            responses_kwargs["reasoning"] = {**current_reasoning, "effort": force_reasoning_effort}
+        else:
+            responses_kwargs["reasoning"] = {
+                **({"summary": auto_summary_level} if is_reasoning_auto_summary_enabled() else {}),
+                "effort": force_reasoning_effort,
+            }
 
     return dict(with_long_instructions_in_input(responses_kwargs))
 

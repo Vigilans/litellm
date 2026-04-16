@@ -1079,7 +1079,7 @@ def anthropic_messages_handler(
     request_kwargs: Final = cast(dict[str, object], kwargs)  # cast-ok: **kwargs of the handler is untyped
     marked_tools: Final = tools_marked_for_cache_points(local_vars.get("tools"), request_kwargs)
     local_vars.update({**request_kwargs, **({"tools": marked_tools} if marked_tools is not None else {})})
-    anthropic_messages_optional_request_params: Final = (
+    anthropic_messages_optional_request_params = (
         AnthropicMessagesRequestUtils.get_requested_anthropic_messages_optional_param(
             params=local_vars,
             model=model,
@@ -1088,6 +1088,27 @@ def anthropic_messages_handler(
             additional_drop_params=additional_drop_paths(request_kwargs),
         )
     )
+    anthropic_messages_optional_request_params = dict(
+        _with_deployment_output_effort(
+            anthropic_messages_optional_request_params,
+            model=model,
+            custom_llm_provider=custom_llm_provider,
+            kwargs=cast(Mapping[str, object], kwargs),  # cast-ok: router kwargs arrive untyped
+            drop_params=litellm.drop_params is True or litellm_params.get("drop_params") is True,
+        )
+    )
+    force_reasoning_effort = litellm_params.force_reasoning_effort
+    if force_reasoning_effort:
+        output_config = anthropic_messages_optional_request_params.get("output_config") or {}
+        anthropic_messages_optional_request_params["output_config"] = {
+            **output_config,
+            "effort": force_reasoning_effort,
+        }
+        # Effort alone does not trigger reasoning — force-enable thinking too
+        thinking = anthropic_messages_optional_request_params.get("thinking")
+        if not isinstance(thinking, dict) or thinking.get("type") == "disabled":
+            anthropic_messages_optional_request_params["thinking"] = {"type": "adaptive"}
+
     resolved_api_base: Final = (
         dynamic_api_base
         if dynamic_api_base is not None and anthropic_messages_provider_config.uses_get_llm_provider_api_base()
@@ -1105,15 +1126,7 @@ def anthropic_messages_handler(
             ),
         ),
         anthropic_messages_provider_config=anthropic_messages_provider_config,
-        anthropic_messages_optional_request_params=dict(
-            _with_deployment_output_effort(
-                anthropic_messages_optional_request_params,
-                model=model,
-                custom_llm_provider=custom_llm_provider,
-                kwargs=cast(Mapping[str, object], kwargs),  # cast-ok: router kwargs arrive untyped
-                drop_params=litellm.drop_params is True or litellm_params.get("drop_params") is True,
-            )
-        ),
+        anthropic_messages_optional_request_params=anthropic_messages_optional_request_params,
         _is_async=is_async,
         client=client,
         custom_llm_provider=custom_llm_provider,

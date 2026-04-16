@@ -2131,7 +2131,7 @@ def responses(
         reasoning_sent_as: Final = (
             "reasoning_effort" if current_reasoning is None and reasoning_effort is not None else "reasoning"
         )
-        request_reasoning: Final = (
+        mapped_reasoning: Final = (
             LiteLLMResponsesTransformationHandler().map_reasoning_effort(reasoning_effort, model, custom_llm_provider)
             if reasoning_sent_as == "reasoning_effort"
             else current_reasoning
@@ -2139,7 +2139,7 @@ def responses(
         deployment_reasoning: Final = cast(  # cast-ok: the resolver hands a Reasoning back in the shape it was given
             Reasoning | None,
             resolve_deployment_reasoning_effort(
-                request_reasoning,
+                mapped_reasoning,
                 model=model,
                 custom_llm_provider=custom_llm_provider,
                 deployment_model_info=deployment_model_info,
@@ -2148,8 +2148,15 @@ def responses(
                 or normalize_drop_params(request_kwargs.get("drop_params")) is True,
             ).value,
         )
+        # Override reasoning effort if force_reasoning_effort is configured
+        force_reasoning_effort: Final = local_vars.pop("force_reasoning_effort", None)
+        request_reasoning: Final = (
+            {**(deployment_reasoning if isinstance(deployment_reasoning, dict) else {}), "effort": force_reasoning_effort}
+            if force_reasoning_effort
+            else deployment_reasoning
+        )
         requested_optional_params: Final = ResponsesAPIRequestUtils.get_requested_response_api_optional_param(
-            {k: v for k, v in {**local_vars, "reasoning": deployment_reasoning}.items() if k != "reasoning_effort"}
+            {k: v for k, v in {**local_vars, "reasoning": request_reasoning}.items() if k != "reasoning_effort"}
         )
         checked_optional_params, checked_extra_body = (
             _with_sent_reasoning_checked(

@@ -6831,6 +6831,7 @@ def completion(
                 prompt_variables=prompt_variables,
                 ssl_verify=ssl_verify,
                 merge_reasoning_content_in_choices=kwargs.get("merge_reasoning_content_in_choices", None),
+                force_reasoning_effort=kwargs.get("force_reasoning_effort"),
                 use_litellm_proxy=kwargs.get("use_litellm_proxy", False),
                 api_version=api_version,
                 azure_ad_token=kwargs.get("azure_ad_token"),
@@ -6890,6 +6891,10 @@ def completion(
             },
             control_options,
         )
+        # Override reasoning_effort if force_reasoning_effort is configured
+        force_reasoning_effort: Final = litellm_params.get("force_reasoning_effort")
+        if force_reasoning_effort:
+            optional_params["reasoning_effort"] = force_reasoning_effort
         affinity_api_base: Final = (
             str(client.base_url)
             if isinstance(client, openai.OpenAI | openai.AsyncOpenAI)

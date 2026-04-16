@@ -697,6 +697,7 @@ class GenericLiteLLMParams(CredentialLiteLLMParams, CustomPricingLiteLLMParams):
     thought_signature_in_tool_call_id: Annotated[
         bool | None, WrapValidator(_none_when_malformed_outside_strict_validation)
     ] = None
+    force_reasoning_effort: str | None = None
     model_info: dict | None = None
     mock_response: str | ModelResponse | Exception | object | None = None
 
