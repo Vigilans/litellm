@@ -883,6 +883,11 @@ class AnthropicMessagesConfig(BaseAnthropicMessagesConfig):
         if isinstance(dropped_sampling_params, UnsupportedParamsError):
             raise dropped_sampling_params
 
+        # Break metadata shared reference with litellm_params so that
+        # pre_call's raw_request injection doesn't leak into the API request.
+        metadata: Final = anthropic_messages_optional_request_params.get("metadata")
+        if isinstance(metadata, dict):
+            anthropic_messages_optional_request_params["metadata"] = dict(metadata)
         system_param: Final = anthropic_messages_optional_request_params.get("system")
         if self.should_strip_billing_metadata() and system_param is not None:
             filtered_system: Final = self._filter_billing_headers_from_system(system_param)
