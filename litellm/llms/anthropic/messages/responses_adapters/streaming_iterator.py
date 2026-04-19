@@ -6,7 +6,7 @@ import json
 import threading
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 
 import anyio
 from pydantic import ConfigDict, field_validator
@@ -42,6 +42,11 @@ from litellm.types.llms.openai import ResponseAPIUsage
 from .transformation import (
     REASONING_SUMMARY_PART_SEPARATOR,
     LiteLLMAnthropicToResponsesAPIAdapter,
+)
+from .utils import (
+    build_text_blocks_with_citations,
+    build_web_search_results_from_annotations,
+    build_web_tool_use,
 )
 
 if TYPE_CHECKING:
@@ -214,6 +219,8 @@ class AnthropicResponsesStreamWrapper:
         self._sync_upstream_closed = False
         self._sync_upstream_to_close: _Closeable | None = None
         self._closed = False
+        # Web tools: defer text emission until output_item.done
+        self._web_tool_uses: list[dict[str, object]] = []  # mutable-ok: accumulated web tool_use blocks
 
     def _make_message_start(self) -> dict[str, object]:
         return {
@@ -399,6 +406,10 @@ class AnthropicResponsesStreamWrapper:
             item_id = getattr(item, "id", None) or (item.get("id") if isinstance(item, dict) else None)
 
             if item_type == "message":
+                if self._web_tool_uses:
+                    # Don't open text block here — deferred to
+                    # output_item.done where full annotations (citations) are available.
+                    return
                 self._open_block(item_id, {"type": "text", "text": ""})
             elif item_type == "function_call" or (
                 item_type == "tool_search_call" and self._tool_search_name is not None
@@ -423,6 +434,10 @@ class AnthropicResponsesStreamWrapper:
                         "input": {},
                     },
                 )
+            elif item_type == "web_search_call":
+                # Don't emit content_block_start here — search queries
+                # are only available in output_item.done.
+                pass
             return
 
         if event_type == "response.refusal.delta":
@@ -445,6 +460,10 @@ class AnthropicResponsesStreamWrapper:
 
         # ---- text delta ----
         if event_type == "response.output_text.delta":
+            if self._web_tool_uses:
+                # Don't stream text deltas here — full text with citation
+                # is emitted from output_item.done.
+                return
             item_id = getattr(event, "item_id", None) or (event.get("item_id") if isinstance(event, dict) else None)
             delta = getattr(event, "delta", "") or _dict_value(event, "delta", "")
             block_idx = self._item_id_to_block_index.get(item_id, -1) if item_id else self._current_block_index
@@ -544,8 +563,23 @@ class AnthropicResponsesStreamWrapper:
             if self._field(item, "type") == "reasoning":
                 self._close_reasoning_item(item, item_id)
                 return
-            if self._field(item, "type") == "mcp_call":
+            done_item_type: Final = self._field(item, "type")
+            if done_item_type == "mcp_call":
                 self._emit_mcp_call(item)
+                return
+            if done_item_type == "web_search_call":
+                self._emit_web_tool_use(item)
+                return
+            if done_item_type == "message" and self._web_tool_uses:
+                if not isinstance(item, dict):
+                    item = item.model_dump()
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        text = part.get("text", "")
+                        annotations = part.get("annotations") or []
+                        citations = self._emit_web_search_results(annotations)
+                        self._emit_cited_text_blocks(text, citations)
+                        break
                 return
             block_idx = self._item_id_to_block_index.get(item_id, -1) if item_id else self._current_block_index
             if block_idx < 0:
@@ -626,6 +660,12 @@ class AnthropicResponsesStreamWrapper:
                 **({"stop_details": refusal_stop_details(refusal_text)} if stop_reason == "refusal" else {}),
             }
 
+            if self._web_tool_uses:
+                anthropic_usage["server_tool_use"] = {
+                    "web_search_requests": sum(c["name"] == "web_search" for c in self._web_tool_uses),
+                    "web_fetch_requests": sum(c["name"] == "web_fetch" for c in self._web_tool_uses),
+                }
+
             self._chunk_queue.append(
                 {
                     "type": "message_delta",
@@ -641,6 +681,75 @@ class AnthropicResponsesStreamWrapper:
             self._chunk_queue.append({"type": "message_stop"})
             self._sent_message_stop = True
             return
+
+    def _emit_web_tool_use(self, item: Any) -> None:
+        """Emit server_tool_use block and collect web tool info."""
+        block, input_dict = build_web_tool_use(item)
+        block_idx = self._next_block_index()
+        self._web_tool_uses.append(block)
+        self._chunk_queue.append(
+            {
+                "type": "content_block_start",
+                "index": block_idx,
+                "content_block": block,
+            }
+        )
+        self._chunk_queue.append(
+            {
+                "type": "content_block_delta",
+                "index": block_idx,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(input_dict),
+                },
+            }
+        )
+        self._chunk_queue.append({"type": "content_block_stop", "index": block_idx})
+
+    def _emit_web_search_results(self, annotations: list) -> list:
+        """Emit web_search_tool_result blocks and return citations for text emission."""
+        blocks, citations = build_web_search_results_from_annotations(
+            self._web_tool_uses, annotations
+        )
+        for block in blocks:
+            block_idx = self._next_block_index()
+            self._chunk_queue.append(
+                {
+                    "type": "content_block_start",
+                    "index": block_idx,
+                    "content_block": block,
+                }
+            )
+            self._chunk_queue.append({"type": "content_block_stop", "index": block_idx})
+        return citations
+
+    def _emit_cited_text_blocks(self, text: str, citations: list) -> None:
+        """Emit text blocks with citation deltas."""
+        for block_data in build_text_blocks_with_citations(text, citations):
+            block_idx = self._next_block_index()
+            self._chunk_queue.append(
+                {
+                    "type": "content_block_start",
+                    "index": block_idx,
+                    "content_block": {"type": "text", "text": ""},
+                }
+            )
+            self._chunk_queue.append(
+                {
+                    "type": "content_block_delta",
+                    "index": block_idx,
+                    "delta": {"type": "text_delta", "text": block_data["text"]},
+                }
+            )
+            for cit in block_data.get("citations", []):
+                self._chunk_queue.append(
+                    {
+                        "type": "content_block_delta",
+                        "index": block_idx,
+                        "delta": {"type": "citations_delta", "citation": cit},
+                    }
+                )
+            self._chunk_queue.append({"type": "content_block_stop", "index": block_idx})
 
     def _usage_with_missing_counts_filled(self, usage: ResponseAPIUsage | None) -> ResponseAPIUsage | None:
         if not isinstance(self.responses_stream, FillsMissingUsageCounts):

@@ -80,6 +80,12 @@ from litellm.types.llms.openai import (
     ResponsesAPIResponse,
 )
 
+from .utils import (
+    build_text_blocks_with_citations,
+    build_web_search_results_from_annotations,
+    build_web_tool_use,
+)
+
 REASONING_SUMMARY_PART_SEPARATOR: Final = "\n\n"
 RESPONSES_INCLUDE_ENCRYPTED_REASONING: Final = "reasoning.encrypted_content"
 _DECODED_JSON: Final = TypeAdapter(object)
@@ -1354,10 +1360,25 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         refusal_text: Final = responses_output_refusal_text(
             cast(Iterable[object], response.output)  # cast-ok: output items re-validated per item
         )
+        web_tool_uses: Final[list[dict[str, object]]] = []  # mutable-ok: web tool_use blocks seen so far
 
         for item in map(_output_item_mapping, response.output):
             item_type = item.get("type")
-            if item_type == "message":
+            if item_type == "web_search_call":
+                block, input_dict = build_web_tool_use(item)
+                web_tool_uses.append(block)
+                content.append({**block, "input": input_dict})
+            elif item_type == "message" and web_tool_uses:
+                for part in filter(None, map(as_str_mapping, iter_items(item.get("content") or ()))):
+                    if part.get("type") == "output_text":
+                        annotations = part.get("annotations")
+                        blocks, citations = build_web_search_results_from_annotations(
+                            web_tool_uses, annotations if isinstance(annotations, list) else []
+                        )
+                        content.extend(blocks)
+                        content.extend(build_text_blocks_with_citations(str(part.get("text") or ""), citations))
+                        break
+            elif item_type == "message":
                 for part in filter(None, map(as_str_mapping, iter_items(item.get("content") or ()))):
                     part_type = part.get("type")
                     if part_type == "output_text":
@@ -1411,6 +1432,12 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
             stop_reason = "refusal"
 
         anthropic_usage: Final = self.translate_responses_api_usage_to_anthropic_usage(response.usage)
+
+        if web_tool_uses:
+            anthropic_usage["server_tool_use"] = {  # type: ignore[typeddict-unknown-key]
+                "web_search_requests": sum(c["name"] == "web_search" for c in web_tool_uses),
+                "web_fetch_requests": sum(c["name"] == "web_fetch" for c in web_tool_uses),
+            }
 
         return AnthropicMessagesResponse(
             id=response.id,
