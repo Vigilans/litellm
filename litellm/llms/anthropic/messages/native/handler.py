@@ -1099,7 +1099,9 @@ def anthropic_messages_handler(
     )
     force_reasoning_effort = litellm_params.force_reasoning_effort
     if force_reasoning_effort:
-        output_config = anthropic_messages_optional_request_params.get("output_config") or {}
+        output_config = (
+            anthropic_messages_optional_request_params.get("output_config") or {}
+        )
         anthropic_messages_optional_request_params["output_config"] = {
             **output_config,
             "effort": force_reasoning_effort,
@@ -1107,7 +1109,9 @@ def anthropic_messages_handler(
         # Effort alone does not trigger reasoning — force-enable thinking too
         thinking = anthropic_messages_optional_request_params.get("thinking")
         if not isinstance(thinking, dict) or thinking.get("type") == "disabled":
-            anthropic_messages_optional_request_params["thinking"] = {"type": "adaptive"}
+            anthropic_messages_optional_request_params["thinking"] = {
+                "type": "adaptive"
+            }
 
     resolved_api_base: Final = (
         dynamic_api_base

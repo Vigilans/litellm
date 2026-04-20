@@ -1900,6 +1900,18 @@ def _responses_try_dispatch_emulated_file_search(
     )
 
 
+def _with_forced_reasoning_effort(reasoning: object, effort: str) -> dict[str, object]:
+    """The request's reasoning with its effort overridden by force_reasoning_effort. A request
+    without reasoning gets the detailed summary when reasoning auto-summary is enabled."""
+    if isinstance(reasoning, dict):
+        return {**reasoning, "effort": effort}
+    from litellm.llms.anthropic.messages.utils import (
+        is_reasoning_auto_summary_enabled,
+    )
+
+    return {"summary": "detailed", "effort": effort} if is_reasoning_auto_summary_enabled() else {"effort": effort}
+
+
 @client
 def responses(
     input: str | ResponseInputParam,
@@ -2151,7 +2163,7 @@ def responses(
         # Override reasoning effort if force_reasoning_effort is configured
         force_reasoning_effort: Final = local_vars.pop("force_reasoning_effort", None)
         request_reasoning: Final = (
-            {**(deployment_reasoning if isinstance(deployment_reasoning, dict) else {}), "effort": force_reasoning_effort}
+            _with_forced_reasoning_effort(deployment_reasoning, force_reasoning_effort)
             if force_reasoning_effort
             else deployment_reasoning
         )
