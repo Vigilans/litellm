@@ -1279,7 +1279,12 @@ class LiteLLMAnthropicMessagesAdapter:
                 regular_tools.append(cast(AllAnthropicToolsValues, tool))
 
         if web_search_tools:
-            new_kwargs["web_search_options"] = {}
+            web_search_options: Final[dict[str, Any]] = {}
+            for web_search_tool in web_search_tools:
+                allowed_domains = cast(dict[str, Any], web_search_tool).get("allowed_domains")
+                if allowed_domains:
+                    web_search_options.setdefault("filters", {})["allowed_domains"] = allowed_domains
+            new_kwargs["web_search_options"] = web_search_options  # type: ignore
 
         if not regular_tools:
             # No regular tools left — drop tool_choice to avoid
