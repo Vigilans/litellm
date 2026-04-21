@@ -143,7 +143,8 @@ COPY litellm/packaging/litellm-proxy/pyproject.toml litellm/packaging/litellm-pr
 
 FROM builder-deps AS builder-deps-standard
 # Install third-party dependencies (cached unless pyproject.toml/uv.lock change)
-RUN uv sync --frozen --no-install-project --no-install-workspace --no-default-groups --no-editable \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-install-workspace --no-default-groups --no-editable \
     --extra proxy \
     --extra proxy-runtime \
     --group admin-mcp \
@@ -176,13 +177,21 @@ RUN rm -rf litellm/proxy/_experimental/out
 COPY --from=ui-builder /ui/out/. litellm/proxy/_experimental/out/
 
 # Build Admin UI before final sync (applies the enterprise color override when present)
-RUN sed -i 's/\r$//' litellm/deploy/docker/build_admin_ui.sh && chmod +x litellm/deploy/docker/build_admin_ui.sh && ./litellm/deploy/docker/build_admin_ui.sh
+RUN --mount=type=cache,target=/root/.npm \
+    sed -i 's/\r$//' litellm/deploy/docker/build_admin_ui.sh && chmod +x litellm/deploy/docker/build_admin_ui.sh && ./litellm/deploy/docker/build_admin_ui.sh
 
 FROM builder-source AS builder-app-standard
-# Install project and workspace packages (fast - deps already cached)
+# Install project and workspace packages (fast - deps already cached). The Rust crates
+# build into a cached cargo target directory, so unchanged crates are not recompiled.
 ARG MATURIN_PEP517_ARGS=""
-RUN uv build --package litellm-proxy --wheel --out-dir /wheels
-RUN uv sync --frozen --no-install-package litellm-proxy --no-default-groups --no-editable \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=cache,target=/root/.cargo \
+    CARGO_TARGET_DIR=/root/.cargo/target \
+    uv build --package litellm-proxy --wheel --out-dir /wheels
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=cache,target=/root/.cargo \
+    CARGO_TARGET_DIR=/root/.cargo/target \
+    uv sync --frozen --no-install-package litellm-proxy --no-default-groups --no-editable \
     --extra proxy \
     --extra proxy-runtime \
     --group admin-mcp \
@@ -192,7 +201,8 @@ RUN uv sync --frozen --no-install-package litellm-proxy --no-default-groups --no
     --extra bedrock-realtime \
     --python python3.13
 
-RUN uv pip install --python /app/.venv/bin/python --no-deps /wheels/litellm_proxy-*.whl
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /app/.venv/bin/python --no-deps /wheels/litellm_proxy-*.whl
 
 FROM builder-source AS builder-app-fips
 ENV AWS_LC_FIPS_SYS_CC=clang
@@ -214,7 +224,8 @@ RUN if [ "$TARGETARCH" = arm64 ]; then export AWS_LC_FIPS_SYS_CC=gcc; fi; \
 FROM builder-app-${FLAVOR} AS builder
 RUN cp -r litellm/enterprise litellm/runtime "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/litellm/"
 
-RUN HOME=/opt/prisma XDG_CACHE_HOME=/opt/prisma/.cache PRISMA_BINARY_CACHE_DIR=/opt/prisma/binaries \
+RUN --mount=type=cache,target=/root/.npm \
+    HOME=/opt/prisma XDG_CACHE_HOME=/opt/prisma/.cache PRISMA_BINARY_CACHE_DIR=/opt/prisma/binaries \
     npm_config_cache=/root/.npm \
     prisma generate --schema=litellm/schema.prisma
 
