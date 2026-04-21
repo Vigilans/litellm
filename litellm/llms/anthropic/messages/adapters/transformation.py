@@ -20,8 +20,15 @@ from litellm.litellm_core_utils.hidden_params import fireworks_provider_headers_
 from litellm.litellm_core_utils.tool_fields import truncate_tool_name
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 from litellm.llms.anthropic.common_utils import system_without_claude_code_billing_header
+from litellm.llms.anthropic.messages.adapters.utils import (
+    build_web_search_results_from_annotations,
+    build_web_tool_use,
+)
 from litellm.llms.anthropic.messages.convertible_blocks import tool_result_text_part
 from litellm.llms.anthropic.messages.deferred_tools import is_deferred, routed_deferred_tools_mode
+from litellm.llms.anthropic.messages.responses_adapters.utils import (
+    build_text_blocks_with_citations,
+)
 from litellm.llms.anthropic.messages.utils import (
     KNOWN_REASONING_EFFORTS,
     REASONING_EFFORT_OFF,
@@ -481,6 +488,7 @@ class AnthropicAdapter:
         response: ModelResponse,
         tool_name_mapping: dict[str, str] | None = None,
         polyfill_result: PolyfillResult | None = None,
+        web_search_query: str | None = None,
     ) -> AnthropicMessagesResponse | None:
         """
         Translate OpenAI response to Anthropic format.
@@ -496,6 +504,7 @@ class AnthropicAdapter:
             response=response,
             tool_name_mapping=tool_name_mapping,
             polyfill_result=polyfill_result,
+            web_search_query=web_search_query,
         )
 
     def translate_completion_output_params_streaming(
@@ -504,6 +513,7 @@ class AnthropicAdapter:
         model: str,
         tool_name_mapping: dict[str, str] | None = None,
         polyfill_result: PolyfillResult | None = None,
+        web_search_query: str | None = None,
         is_async: bool = True,
         litellm_logging_obj: "LiteLLMLoggingObject | None" = None,
         safeguards_evaluator: "SafeguardsEvaluator | None" = None,
@@ -537,6 +547,7 @@ class AnthropicAdapter:
             litellm_logging_obj=litellm_logging_obj,
             safeguards_evaluator=safeguards_evaluator,
             completion_request=completion_request,
+            web_search_query=web_search_query,
         )
         # Return the SSE-wrapped version for proper event formatting.
         if is_async:
@@ -1851,6 +1862,7 @@ class LiteLLMAnthropicMessagesAdapter:
         self,
         choices: list[Choices],
         tool_name_mapping: dict[str, str] | None = None,
+        web_search_query: str | None = None,
     ) -> list[dict[str, object]]:
         new_content: Final[list[dict[str, object]]] = []
         for choice, compaction_blocks in (
@@ -1858,6 +1870,10 @@ class LiteLLMAnthropicMessagesAdapter:
             for choice in choices
         ):
             new_content.extend(dict(_COMPACTION_BLOCK.validate_python(block)) for block in compaction_blocks)
+            # Web search: server_tool_use comes before thinking
+            if web_search_query is not None and choice.message.content is not None:
+                web_tool_use = build_web_tool_use(web_search_query)
+                new_content.append(web_tool_use)
             signed_thinking_blocks = _anthropic_thinking_blocks(choice.message)
             if signed_thinking_blocks:
                 for thinking_block in signed_thinking_blocks:
@@ -1892,8 +1908,14 @@ class LiteLLMAnthropicMessagesAdapter:
                 )
 
             new_content.extend(dict(block) for block in _server_tool_blocks(choice.message))
+            # Handle text content (web search: results + cited text after thinking)
+            if web_search_query is not None and choice.message.content is not None:
+                annotations = getattr(choice.message, "annotations", None) or []
+                result_blocks, citations = build_web_search_results_from_annotations([web_tool_use], annotations)
+                new_content.extend(result_blocks)
+                new_content.extend(build_text_blocks_with_citations(choice.message.content, citations))
             # Handle text content
-            if choice.message.content is not None and (choice.message.content != "" or not compaction_blocks):
+            elif choice.message.content is not None and (choice.message.content != "" or not compaction_blocks):
                 text_block = AnthropicResponseContentBlockText(type="text", text=choice.message.content).model_dump()
                 # Preserve citations accumulated by the streaming handler into
                 # provider_specific_fields["citations"] so the reverse-adapt
@@ -2051,6 +2073,7 @@ class LiteLLMAnthropicMessagesAdapter:
         response: ModelResponse,
         tool_name_mapping: dict[str, str] | None = None,
         polyfill_result: PolyfillResult | None = None,
+        web_search_query: str | None = None,
     ) -> AnthropicMessagesResponse:
         """
         Translate OpenAI response to Anthropic format.
@@ -2066,6 +2089,7 @@ class LiteLLMAnthropicMessagesAdapter:
         anthropic_content: Final = self._translate_openai_content_to_anthropic(
             choices=response.choices,
             tool_name_mapping=tool_name_mapping,
+            web_search_query=web_search_query,
         )
         refusal_text: Final = next(
             (text for choice in response.choices if (text := refusal_reply_text(choice.message)) is not None),
@@ -2120,6 +2144,8 @@ class LiteLLMAnthropicMessagesAdapter:
             if polyfill_iterations is not None
             else message_usage
         )
+        if any(b.get("type") == "server_tool_use" for b in anthropic_content if isinstance(b, dict)):
+            anthropic_usage["server_tool_use"] = {"web_search_requests": 1}
 
         translated_obj: Final = AnthropicMessagesResponse(
             id=response.id,

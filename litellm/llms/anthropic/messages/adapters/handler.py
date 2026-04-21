@@ -1251,12 +1251,21 @@ class LiteLLMMessagesToCompletionTransformationHandler:
         )
         logging_obj: Final = litellm_logging_obj_from_kwargs(kwargs)
 
+        web_search_query: str | None = None
+        if completion_kwargs.get("web_search_options") is not None:
+            for msg in reversed(messages):
+                if msg.get("role") == "user":
+                    content = msg.get("content", "")
+                    web_search_query = content if isinstance(content, str) else ""
+                    break
+
         if stream:
             transformed_stream: Final = ANTHROPIC_ADAPTER.translate_completion_output_params_streaming(
                 completion_response,
                 model=local_model_name(model, kwargs.get("custom_llm_provider")),
                 tool_name_mapping=tool_name_mapping,
                 polyfill_result=polyfill_result,
+                web_search_query=web_search_query,
                 is_async=True,
                 completion_request=completion_kwargs,
                 litellm_logging_obj=logging_obj,
@@ -1271,6 +1280,7 @@ class LiteLLMMessagesToCompletionTransformationHandler:
                 cast(ModelResponse, completion_response),
                 tool_name_mapping=tool_name_mapping,
                 polyfill_result=polyfill_result,
+                web_search_query=web_search_query,
             )
             if anthropic_response is not None:
                 return await with_safeguard_results(anthropic_response, safeguards_evaluator)
@@ -1397,12 +1407,21 @@ class LiteLLMMessagesToCompletionTransformationHandler:
         )
         logging_obj: Final = litellm_logging_obj_from_kwargs(kwargs)
 
+        web_search_query: str | None = None
+        if completion_kwargs.get("web_search_options") is not None:
+            for msg in reversed(messages):
+                if msg.get("role") == "user":
+                    content = msg.get("content", "")
+                    web_search_query = content if isinstance(content, str) else ""
+                    break
+
         if stream:
             transformed_stream: Final = ANTHROPIC_ADAPTER.translate_completion_output_params_streaming(
                 completion_response,
                 model=local_model_name(model, kwargs.get("custom_llm_provider")),
                 tool_name_mapping=tool_name_mapping,
                 polyfill_result=polyfill_result,
+                web_search_query=web_search_query,
                 is_async=False,
                 completion_request=completion_kwargs,
                 litellm_logging_obj=logging_obj,
@@ -1416,6 +1435,7 @@ class LiteLLMMessagesToCompletionTransformationHandler:
                 cast(ModelResponse, completion_response),
                 tool_name_mapping=tool_name_mapping,
                 polyfill_result=polyfill_result,
+                web_search_query=web_search_query,
             )
             if anthropic_response is not None:
                 return anthropic_response
