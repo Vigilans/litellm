@@ -11,6 +11,7 @@ across all entry paths:
 
 import os
 import sys
+from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -309,8 +310,7 @@ class TestAnthropicMessagesForceReasoningEffort:
             # Pre-existing enabled thinking should be preserved
             thinking = optional_params.get("thinking", {})
             assert (
-                thinking.get("type") != "adaptive"
-                or thinking.get("type") == "enabled"
+                thinking.get("type") != "adaptive" or thinking.get("type") == "enabled"
             )
 
 
@@ -340,3 +340,149 @@ class TestGenericLiteLLMParamsForceReasoningEffort:
         for level in ["low", "medium", "high", "xhigh"]:
             params = GenericLiteLLMParams(force_reasoning_effort=level)
             assert params.force_reasoning_effort == level
+
+
+# ---------------------------------------------------------------------------
+# Temperature drop for GPT-5 + reasoning_effort
+# ---------------------------------------------------------------------------
+
+
+class TestDropIncompatibleTemperatureForReasoning:
+    """Tests for the drop_incompatible_temperature_for_reasoning utility.
+
+    GPT-5 backends reject temperature != 1 when reasoning_effort is active.
+    The helper is a pure dict operation; caller decides when to apply.
+    """
+
+    @pytest.mark.parametrize(
+        "params,expected",
+        [
+            # Drop on standard chat shape
+            (
+                {"reasoning_effort": "high", "temperature": 0.5},
+                {"reasoning_effort": "high"},
+            ),
+            # Drop on responses API shape (reasoning.effort)
+            (
+                {"reasoning": {"effort": "high"}, "temperature": 0.5},
+                {"reasoning": {"effort": "high"}},
+            ),
+            # Keep when temperature == 1
+            (
+                {"reasoning_effort": "high", "temperature": 1},
+                {"reasoning_effort": "high", "temperature": 1},
+            ),
+            # Keep when no reasoning
+            ({"temperature": 0.5}, {"temperature": 0.5}),
+            # Keep when no temperature
+            ({"reasoning_effort": "high"}, {"reasoning_effort": "high"}),
+        ],
+    )
+    def test_helper(self, params, expected):
+        from litellm.utils import drop_incompatible_temperature_for_reasoning
+
+        original = dict(params)
+        assert drop_incompatible_temperature_for_reasoning(params) == expected
+        assert params == original, "helper must not mutate input"
+
+
+class TestChatCompletionsForceReasoningEffortTemperatureDrop:
+    """Integration tests for chat path GPT-5 gate."""
+
+    def _make_mock_client(self, model: str = "gpt-5.4"):
+        from openai import OpenAI
+        from litellm.types.utils import ModelResponse
+
+        client = OpenAI(api_key="test_api_key")
+        mock_raw_response = MagicMock()
+        mock_raw_response.return_value = mock_raw_response
+        mock_raw_response.headers = {
+            "x-request-id": "123",
+            "openai-organization": "org-123",
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "99",
+        }
+        mock_raw_response.parse.return_value = ModelResponse(
+            id="chatcmpl-test",
+            choices=[
+                {
+                    "finish_reason": "stop",
+                    "index": 0,
+                    "message": {"content": "hi", "role": "assistant"},
+                }
+            ],
+            model=model,
+        )
+        return client, mock_raw_response
+
+    def test_drops_temperature_for_gpt5(self):
+        """force_reasoning_effort + temperature on GPT-5 → temperature dropped."""
+        client, mock_raw_response = self._make_mock_client("gpt-5.4")
+
+        with patch.object(
+            client.chat.completions.with_raw_response, "create", mock_raw_response
+        ):
+            litellm.completion(
+                model="gpt-5.4",
+                messages=[{"role": "user", "content": "Hello"}],
+                temperature=0.5,
+                client=client,
+                force_reasoning_effort="high",
+            )
+            call_kwargs = mock_raw_response.call_args.kwargs
+            assert "temperature" not in call_kwargs
+            assert call_kwargs.get("reasoning_effort") == "high"
+
+    def test_keeps_temperature_for_non_gpt5(self):
+        """force_reasoning_effort + temperature on non-GPT-5 → temperature kept."""
+        client, mock_raw_response = self._make_mock_client("gpt-4o-mini")
+
+        with patch.object(
+            client.chat.completions.with_raw_response, "create", mock_raw_response
+        ):
+            litellm.completion(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": "Hello"}],
+                temperature=0.5,
+                client=client,
+                force_reasoning_effort="high",
+            )
+            call_kwargs = mock_raw_response.call_args.kwargs
+            assert call_kwargs.get("temperature") == 0.5
+
+
+class TestResponsesApiForceReasoningEffortTemperatureDrop:
+    """Unit tests for OpenAIResponsesAPIConfig.transform_responses_api_request."""
+
+    def _transform(self, params: dict, force: Optional[str]):
+        from litellm.llms.openai.responses.transformation import (
+            OpenAIResponsesAPIConfig,
+        )
+        from litellm.types.router import GenericLiteLLMParams
+
+        return OpenAIResponsesAPIConfig().transform_responses_api_request(
+            model="gpt-5.4",
+            input="hello",
+            response_api_optional_request_params=params,
+            litellm_params=GenericLiteLLMParams(force_reasoning_effort=force),
+            headers={},
+        )
+
+    def test_drops_temperature_when_force(self):
+        result = self._transform(
+            {"reasoning": {"effort": "high"}, "temperature": 0.5}, force="high"
+        )
+        assert "temperature" not in result
+        assert result["reasoning"] == {"effort": "high"}
+
+    def test_keeps_temperature_when_no_force(self):
+        result = self._transform(
+            {"reasoning": {"effort": "high"}, "temperature": 0.5}, force=None
+        )
+        assert result.get("temperature") == 0.5
+
+    def test_keeps_temperature_one_when_force(self):
+        result = self._transform(
+            {"reasoning": {"effort": "high"}, "temperature": 1}, force="high"
+        )
+        assert result.get("temperature") == 1
