@@ -74,7 +74,7 @@ from litellm.types.responses.main import *
 from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import LlmProviders
 from litellm.types.workload_identity import OPENAI_WIF_KWARGS_KEYS
-from litellm.utils import declares_system_first
+from litellm.utils import declares_system_first, drop_incompatible_temperature_for_reasoning
 
 from ..common_utils import OpenAIError, is_openai_backed_api_base, without_cache_control
 from ..workload_identity import get_workload_identity_bearer_token, resolve_openai_workload_identity_config
@@ -694,6 +694,13 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         Responses API rejects unknown fields on input content blocks with HTTP 400
         ("Unknown parameter: 'input[0].content[0].cache_control'").
         """
+
+        if litellm_params.get("force_reasoning_effort"):
+            response_api_optional_request_params = (
+                drop_incompatible_temperature_for_reasoning(
+                    response_api_optional_request_params
+                )
+            )
 
         request_params: Final = cast(  # cast-ok: the base signature leaves the params bag untyped
             "Mapping[str, object]", response_api_optional_request_params

@@ -66,6 +66,7 @@ from litellm.types.llms.base import LiteLLMBaseModel
 
 # Other utils are imported directly to avoid circular imports
 from litellm.utils import (
+    drop_incompatible_temperature_for_reasoning,
     exception_type,
     filter_out_litellm_params,
     get_litellm_params,
@@ -6895,6 +6896,10 @@ def completion(
         force_reasoning_effort: Final = litellm_params.get("force_reasoning_effort")
         if force_reasoning_effort:
             optional_params["reasoning_effort"] = force_reasoning_effort
+            if OpenAIGPT5Config.is_model_gpt_5_model(model) or litellm.AzureOpenAIGPT5Config.is_model_gpt_5_model(
+                model
+            ):
+                optional_params = drop_incompatible_temperature_for_reasoning(optional_params)
         affinity_api_base: Final = (
             str(client.base_url)
             if isinstance(client, openai.OpenAI | openai.AsyncOpenAI)
