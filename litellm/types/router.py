@@ -698,6 +698,7 @@ class GenericLiteLLMParams(CredentialLiteLLMParams, CustomPricingLiteLLMParams):
         bool | None, WrapValidator(_none_when_malformed_outside_strict_validation)
     ] = None
     force_reasoning_effort: str | None = None
+    force_websearch_model: str | None = None
     model_info: dict | None = None
     mock_response: str | ModelResponse | Exception | object | None = None
 
@@ -888,6 +889,8 @@ class LiteLLMParamsTypedDict(TypedDict, total=False):
     drop_params: bool | None
     ## RESPONSES API → CHAT COMPLETIONS BRIDGE ##
     use_chat_completions_api: bool | None
+    ## WEB SEARCH REDIRECT ##
+    force_websearch_model: str | None
     ## PASS-THROUGH ENDPOINTS ##
     use_in_pass_through: bool | None
     kubernetes_pod_discovery: ReadOnly[bool | None]

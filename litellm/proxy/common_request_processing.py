@@ -91,6 +91,7 @@ from litellm.integrations.custom_logger import subclass_overrides_hook
 from litellm.integrations.custom_logger_v2.enums import Field, Hook
 from litellm.integrations.custom_logger_v2.legacy import hook_subscribers
 from litellm.integrations.otel.runtime import phase_event
+from litellm.integrations.websearch_interception.tools import is_web_search_tool
 from litellm.litellm_core_utils.add_retry_fallback_headers import (
     HiddenParamsAsyncIteratorWrapper,
     get_hidden_params_dict,
@@ -4000,6 +4001,20 @@ class ProxyBaseLLMRequestProcessing:
                     apply_model_group_alias=True,
                 )
             )
+
+        ### WEB SEARCH REDIRECT (per-deployment force) ###
+        # if request only contains a web_search tool and has any deployment that has
+        # `force_websearch_model`, redirect to that model.
+        if (
+            isinstance(self.data.get("model"), str)
+            and llm_router is not None
+            and self.data.get("tools")
+            and all(isinstance(t, dict) and is_web_search_tool(t) for t in self.data["tools"])
+        ):
+            for dep in llm_router.get_model_list(model_name=self.data["model"]) or []:
+                if model := dep.get("litellm_params", {}).get("force_websearch_model"):
+                    self.data["model"] = model
+                    break
 
         aliased_model: Final = self.data.get("model")
         if llm_router is not None and route_type in ROUTER_SCHEDULED_ROUTE_TYPES and isinstance(aliased_model, str):
