@@ -838,7 +838,14 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
                 model=model,
                 messages=messages,
                 optional_params=optional_params,
-                kwargs=litellm_params or {},
+                kwargs={
+                    **(litellm_params or {}),
+                    "deployment_model_name": (
+                        ((litellm_params or {}).get("litellm_metadata") or {}).get("deployment_model_name")
+                        or ((litellm_params or {}).get("metadata") or {}).get("deployment_model_name")
+                        or model
+                    ),
+                },
                 logging_obj=logging_obj,
                 custom_llm_provider=litellm_params.get("custom_llm_provider", "openai"),
                 stream=stream,

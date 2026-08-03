@@ -89,12 +89,16 @@ class WebSearchInterceptionConfig(TypedDict, total=False):
         litellm_settings:
           websearch_interception_params:
             enabled_providers: ["bedrock"]
+            enabled_models: ["claude-*", "*-max"]
             search_tool_name: "my-perplexity-search"
             max_agentic_loops: 5
     """
 
     enabled_providers: list[str]
     """LLM provider names to enable interception for (e.g., ['bedrock', 'vertex_ai']). '*' enables every provider, and empty enables Bedrock only"""
+
+    enabled_models: list[str] | None
+    """Glob patterns matched against the selected Router deployment's model_name."""
 
     search_tool_name: str | None
     """Name of search tool configured in router's search_tools. If None, uses first available."""
