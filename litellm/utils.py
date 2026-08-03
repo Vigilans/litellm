@@ -3043,6 +3043,9 @@ def client(original_function):
                 raise
             end_time = datetime.datetime.now()
 
+            from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+
+            is_responses_stream_result: Final = isinstance(result, BaseResponsesAPIStreamingIterator)
             streaming_requested: Final = _returns_requested_stream(kwargs, call_type, result)
             if streaming_requested or _is_converted_stream_result(result):
                 logging_obj.stream = True
@@ -3052,6 +3055,12 @@ def client(original_function):
                         result=result, request_data=kwargs, call_type=call_type
                     )
                 if "complete_response" in kwargs and kwargs["complete_response"] is True:
+                    if is_responses_stream_result:
+                        async for _ in result:
+                            pass
+                        completed = getattr(result, "completed_response", None)
+                        return getattr(completed, "response", completed)
+
                     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 
                     bedrock_stream: Final = (

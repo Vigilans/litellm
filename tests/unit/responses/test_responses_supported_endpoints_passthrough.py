@@ -66,8 +66,10 @@ def _mock_backend(router: respx.MockRouter) -> tuple[respx.Route, respx.Route]:
     return responses_route, chat_route
 
 
-SWAPPED_MODEL = "deepseek/deepseek-chat"
-SWAPPED_API_BASE = "https://api.deepseek.com/beta"
+# The swap target must serve only chat: DeepSeek serves /v1/messages natively,
+# and a Responses request for it is bridged there.
+SWAPPED_MODEL = "mistral/mistral-large-latest"
+SWAPPED_API_BASE = "https://api.mistral.ai/v1"
 
 
 def _prompt_manager_swapping_to(model: str) -> MagicMock:
@@ -85,7 +87,7 @@ def _prompt_manager_swapping_to(model: str) -> MagicMock:
 def _mock_swap_targets(router: respx.MockRouter, monkeypatch) -> tuple[respx.Route, respx.Route]:
     """The swapped provider's chat endpoint, plus the `/responses` it does not serve but a stale
     opt-in would send to."""
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek")
+    monkeypatch.setenv("MISTRAL_API_KEY", "sk-mistral")
     swapped_chat_route = router.post(f"{SWAPPED_API_BASE}/chat/completions").mock(
         return_value=httpx.Response(200, json=CHAT_BODY)
     )

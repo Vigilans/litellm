@@ -79,6 +79,9 @@ from litellm.llms.base_llm.responses.transformation import BaseResponsesAPIConfi
 from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
 from litellm.llms.openai.common_utils import get_openai_credentials
 from litellm.llms.openai_like.responses.transformation import OpenAILikeResponsesConfig
+from litellm.responses.anthropic_messages_transformation.handler import (
+    LiteLLMResponsesToMessagesAPIHandler,
+)
 from litellm.responses.bridge_check import is_openai_compatible_backend
 from litellm.responses.litellm_completion_transformation.compaction_items import (
     with_compaction_items_as_summaries,
@@ -1633,6 +1636,41 @@ def strip_responses_routing_prefix(model: str) -> str:
     return model[len(_RESPONSES_ROUTING_PREFIX) :]
 
 
+def _bridges_to_anthropic_messages(
+    model: str,
+    custom_llm_provider: str | None,
+    responses_api_provider_config: BaseResponsesAPIConfig | None,
+    use_chat_completions_api: bool,
+    is_async: bool,
+) -> bool:
+    """Whether the request reaches its provider as an Anthropic ``/v1/messages`` call.
+
+    Claude models reached over ``/v1/responses`` have no native Responses config,
+    so they otherwise fall through to the chat/completions bridge. Their provider
+    does serve ``/v1/messages`` natively, which preserves thinking signatures,
+    custom/namespace tools, and reasoning effort that the chat shape cannot carry.
+
+    ``/v1/messages`` has no sync transport, so sync callers keep the chat bridge.
+    """
+    if not is_async:
+        return False
+    if responses_api_provider_config is not None or use_chat_completions_api:
+        return False
+    if litellm.use_chat_completions_url_for_anthropic_responses:
+        return False
+    if custom_llm_provider is None or custom_llm_provider not in {
+        provider.value for provider in litellm.LlmProviders
+    }:
+        return False
+    return (
+        ProviderConfigManager.get_provider_anthropic_messages_config(
+            model=model,
+            provider=litellm.LlmProviders(custom_llm_provider),
+        )
+        is not None
+    )
+
+
 def _resolve_model_provider_for_responses(
     model: str,
     custom_llm_provider: str | None,
@@ -2170,6 +2208,26 @@ def responses(
         )
         if _file_search_dispatch is not None:
             return _file_search_dispatch
+
+        if _bridges_to_anthropic_messages(
+            model=model,
+            custom_llm_provider=custom_llm_provider,
+            responses_api_provider_config=responses_api_provider_config,
+            use_chat_completions_api=use_chat_completions_api,
+            is_async=_is_async,
+        ):
+            return LiteLLMResponsesToMessagesAPIHandler.response_api_handler(
+                model=model,
+                input=input,
+                responses_api_request=response_api_optional_params,
+                custom_llm_provider=custom_llm_provider,
+                _is_async=_is_async,
+                stream=stream,
+                extra_headers=extra_headers,
+                extra_body=extra_body,
+                timeout=timeout if timeout is not None else request_timeout,
+                **kwargs,
+            )
 
         if _bridges_to_chat_completions(responses_api_provider_config, use_chat_completions_api):
             chat_kwargs: Final = _chat_completions_bridge_kwargs(

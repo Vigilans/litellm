@@ -95,6 +95,16 @@ class MockResponse:
     def json(self):
         return self._json_data
 
+    def raise_for_status(self):
+        """The native /v1/messages transport checks the status before reading the body,
+        which the chat-completions bridge does not, so a mock shared by both paths needs it."""
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                f"mock status {self.status_code}",
+                request=httpx.Request("POST", "https://mock.invalid"),
+                response=httpx.Response(self.status_code, json=self._json_data),
+            )
+
 
 def _assert_request_body_matches(request_body: dict, expected_body: dict) -> None:
     for key, expected_value in expected_body.items():
