@@ -277,3 +277,9 @@ def current_billing_time() -> datetime:
     """The pinned billing moment, or now in UTC outside a pinned block."""
     pinned: Final = _billing_time.get()
     return pinned if pinned is not None else datetime.now(timezone.utc)
+
+
+# When True, the request is a web search LiteLLM is running on a caller's
+# behalf. Web search interception rewrites the search tool such a request
+# carries, which would make the search search again.
+is_web_search_call: Final[ContextVar[bool]] = ContextVar("is_web_search_call", default=False)

@@ -19,7 +19,7 @@ from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Never, ReadOnly
 
 import litellm
-from litellm._internal_context import billed_separately
+from litellm._internal_context import billed_separately, is_web_search_call
 from litellm._logging import verbose_logger
 from litellm.anthropic_interface import messages as anthropic_messages
 from litellm.constants import LITELLM_WEB_SEARCH_TOOL_NAME
@@ -723,6 +723,9 @@ class WebSearchInterceptionLogger(CustomLogger):
         if not tools:
             return None
 
+        if is_web_search_call.get():
+            return None
+
         # Check if provider is in enabled list
         provider_str: Final = custom_llm_provider or ""
         if not self._intercepts(provider_str):
@@ -838,6 +841,12 @@ class WebSearchInterceptionLogger(CustomLogger):
         Instead, we convert it to a regular tool so the model returns tool_use blocks
         that we can intercept and execute ourselves.
         """
+        # A search executed on our behalf carries the same web_search tool we
+        # would rewrite here, and rewriting it would make the search call
+        # search again.
+        if is_web_search_call.get():
+            return None
+
         # Check if this is for an enabled provider
         # Try top-level kwargs first, then nested litellm_params, then derive from model name
         call_kwargs_view: Final[_DeploymentCallKwargsView] = {
@@ -1025,6 +1034,9 @@ class WebSearchInterceptionLogger(CustomLogger):
         Returns:
             Modified kwargs dict with converted tools, or None if no modifications needed
         """
+        if is_web_search_call.get():
+            return None
+
         # Check if this request is for an enabled provider
         litellm_params: Final = _STR_KEYED_MAPPING.validate_python(kwargs.get("litellm_params") or {})
         raw_provider: Final = litellm_params.get("custom_llm_provider")
@@ -1139,6 +1151,9 @@ class WebSearchInterceptionLogger(CustomLogger):
         verbose_logger.debug("WebSearchInterception: Hook called! provider=%s, stream=%s", custom_llm_provider, stream)
         verbose_logger.debug("WebSearchInterception: Response type: %s", type(response))
 
+        if is_web_search_call.get():
+            return False, {}
+
         # Check if provider should be intercepted
         # Note: custom_llm_provider is already normalized by get_llm_provider()
         # (e.g., "bedrock/invoke/..." -> "bedrock")
@@ -1239,6 +1254,9 @@ class WebSearchInterceptionLogger(CustomLogger):
         )
         verbose_logger.debug("WebSearchInterception: Response type: %s", type(response))
 
+        if is_web_search_call.get():
+            return False, {}
+
         # Check if provider should be intercepted
         if not self._intercepts(custom_llm_provider):
             verbose_logger.debug(
@@ -1294,6 +1312,9 @@ class WebSearchInterceptionLogger(CustomLogger):
         verbose_logger.debug(
             "WebSearchInterception: Responses hook called! provider=%s, stream=%s", custom_llm_provider, stream
         )
+
+        if is_web_search_call.get():
+            return False, {}
 
         if not self._intercepts(custom_llm_provider):
             verbose_logger.debug(
