@@ -18,7 +18,7 @@ from litellm.constants import request_timeout
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.llms.base_llm.search.transformation import BaseSearchConfig, SearchResponse
 from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
-from litellm.types.utils import SearchProviders
+from litellm.types.utils import SearchProviders, SearchProvidersSet
 from litellm.utils import ProviderConfigManager, client, filter_out_litellm_params
 
 ####### ENVIRONMENT VARIABLES ###################
@@ -65,6 +65,16 @@ def _build_search_optional_params(
         optional_params["country"] = country
 
     return optional_params
+
+
+def _resolve_search_provider_as_model(search_provider: str) -> str | None:
+    """Return the name when it identifies a model group or alias on this Search Router."""
+    from litellm.search._context import search_router
+
+    router = search_router.get()
+    if router is not None and search_provider in router.get_model_names():
+        return search_provider
+    return None
 
 
 @client
@@ -250,14 +260,6 @@ def search(
         if isinstance(query, list) and not all(isinstance(q, str) for q in query):
             raise ValueError("All items in query list must be strings")
 
-        # Get provider config
-        search_provider_config: Final[BaseSearchConfig | None] = ProviderConfigManager.get_provider_search_config(
-            provider=SearchProviders(search_provider),
-        )
-
-        if search_provider_config is None:
-            raise ValueError(f"Search is not supported for provider: {search_provider}")
-
         verbose_logger.debug("Search call - provider: %s", search_provider)
 
         # Build optional_params from explicit parameters
@@ -270,65 +272,96 @@ def search(
 
         # Filter out internal LiteLLM parameters from kwargs
         search_kwargs: Final = _SEARCH_KWARGS.validate_python(kwargs)
-        filtered_kwargs: Final = {
-            **filter_out_litellm_params(kwargs=search_kwargs),
-            **{
-                key: search_kwargs[key]
-                for key in search_provider_config.forwarded_litellm_params()
-                if key in search_kwargs
-            },
-        }
-
-        # Add remaining kwargs to optional_params (for provider-specific params)
-        for key, value in filtered_kwargs.items():
-            if key not in optional_params:
-                optional_params[key] = value
-
-        verbose_logger.debug("Search optional_params: %s", optional_params)
-
-        # Validate environment and get headers
-        headers: Final = search_provider_config.validate_environment(
-            api_key=api_key,
-            api_base=api_base,
-            headers=extra_headers or {},
-        )
-
-        # Get complete URL
-        complete_url: Final = search_provider_config.get_complete_url(
-            api_base=api_base,
-            optional_params=optional_params,
-            api_key=api_key,
-        )
-
-        # Pre Call logging
         model_name = f"{search_provider}/search"
-        litellm_logging_obj.update_from_kwargs(
-            kwargs=search_kwargs,
-            model=model_name,
-            optional_params=optional_params,
-            litellm_params={
-                "litellm_call_id": litellm_call_id,
-                "api_base": complete_url,
-                **_search_pricing_params(search_kwargs),
-            },
-            custom_llm_provider=search_provider,
-        )
+        if search_provider in SearchProvidersSet:
+            # Get provider config
+            search_provider_config: Final[BaseSearchConfig | None] = ProviderConfigManager.get_provider_search_config(
+                provider=SearchProviders(search_provider),
+            )
+            if search_provider_config is None:
+                raise ValueError(f"Search is not supported for provider: {search_provider}")
 
-        # Call the handler
-        response: Final = base_llm_http_handler.search(
-            query=query,
-            optional_params=optional_params,
-            timeout=timeout or request_timeout,
-            logging_obj=litellm_logging_obj,
-            api_key=api_key,
-            api_base=complete_url,
-            custom_llm_provider=search_provider,
-            asearch=_is_async,
-            headers=headers,
-            provider_config=search_provider_config,
-        )
+            filtered_kwargs: Final = {
+                **filter_out_litellm_params(kwargs=search_kwargs),
+                **{
+                    key: search_kwargs[key]
+                    for key in search_provider_config.forwarded_litellm_params()
+                    if key in search_kwargs
+                },
+            }
 
-        return response
+            # Add remaining kwargs to optional_params (for provider-specific params)
+            for key, value in filtered_kwargs.items():
+                if key not in optional_params:
+                    optional_params[key] = value
+
+            verbose_logger.debug("Search optional_params: %s", optional_params)
+
+            # Validate environment and get headers
+            headers: Final = search_provider_config.validate_environment(
+                api_key=api_key,
+                api_base=api_base,
+                headers=extra_headers or {},
+            )
+
+            # Get complete URL
+            complete_url: Final = search_provider_config.get_complete_url(
+                api_base=api_base,
+                optional_params=optional_params,
+                api_key=api_key,
+            )
+
+            # Pre Call logging
+            litellm_logging_obj.update_from_kwargs(
+                kwargs=search_kwargs,
+                model=model_name,
+                optional_params=optional_params,
+                litellm_params={
+                    "litellm_call_id": litellm_call_id,
+                    "api_base": complete_url,
+                    **_search_pricing_params(search_kwargs),
+                },
+                custom_llm_provider=search_provider,
+            )
+
+            # Call the handler
+            response: Final = base_llm_http_handler.search(
+                query=query,
+                optional_params=optional_params,
+                timeout=timeout or request_timeout,
+                logging_obj=litellm_logging_obj,
+                api_key=api_key,
+                api_base=complete_url,
+                custom_llm_provider=search_provider,
+                asearch=_is_async,
+                headers=headers,
+                provider_config=search_provider_config,
+            )
+            return response
+        else:
+            filtered_kwargs = filter_out_litellm_params(kwargs=search_kwargs)
+            for key, value in filtered_kwargs.items():
+                if key not in optional_params:
+                    optional_params[key] = value
+            verbose_logger.debug("Search optional_params: %s", optional_params)
+
+            search_model: Final = _resolve_search_provider_as_model(search_provider)
+            if search_model is None:
+                raise ValueError(f"Search is not supported for provider: {search_provider}")
+
+            # Pre Call logging
+            litellm_logging_obj.update_from_kwargs(
+                kwargs=search_kwargs,
+                model=model_name,
+                optional_params=optional_params,
+                litellm_params={"litellm_call_id": litellm_call_id},
+                custom_llm_provider=search_provider,
+            )
+
+            raise NotImplementedError(
+                f"Search provider '{search_provider}' resolves to model "
+                f"'{search_model}', but LLM search backends are not implemented yet"
+            )
     except Exception as e:
         model_name = f"{search_provider}/search"
         raise litellm.exception_type(
