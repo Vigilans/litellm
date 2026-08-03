@@ -7,6 +7,7 @@ server-side using litellm router's search tools.
 """
 
 import asyncio
+import fnmatch
 import math
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -571,6 +572,7 @@ class WebSearchInterceptionLogger(CustomLogger):
     def __init__(
         self,
         enabled_providers: list[LlmProviders | str] | None = None,
+        enabled_models: list[str] | None = None,
         search_tool_name: str | None = None,
         max_agentic_loops: int | None = None,
     ):
@@ -579,6 +581,9 @@ class WebSearchInterceptionLogger(CustomLogger):
             enabled_providers: LLM providers to enable interception for, as LlmProviders values
                               or provider name strings. "*" enables every provider.
                               If None or empty, only Bedrock is intercepted.
+            enabled_models: Glob patterns matched against the selected Router
+                              deployment's model_name. If None, all models for an
+                              enabled provider are intercepted.
             search_tool_name: Name of search tool configured in router's search_tools.
                              If None, will attempt to use first available search tool.
             max_agentic_loops: How many rounds of searching one intercepted /v1/messages turn may run.
@@ -591,6 +596,7 @@ class WebSearchInterceptionLogger(CustomLogger):
             self.enabled_providers = [LlmProviders.BEDROCK.value]
         else:
             self.enabled_providers = [p.value if isinstance(p, LlmProviders) else p for p in enabled_providers]
+        self.enabled_models = enabled_models
         self.search_tool_name = search_tool_name
         self.max_agentic_loops = self._validated_max_agentic_loops(max_agentic_loops)
         self._request_has_websearch = False  # Track if current request has web search
@@ -692,12 +698,19 @@ class WebSearchInterceptionLogger(CustomLogger):
             }
         )
 
+    def _model_is_enabled(self, model_name: str) -> bool:
+        if self.enabled_models is None:
+            return True
+        return any(
+            fnmatch.fnmatchcase(model_name, pattern) for pattern in self.enabled_models
+        )
     async def try_short_circuit_search(
         self,
         model: str,
         messages: Sequence[Mapping[str, object]],
         tools: Sequence[Mapping[str, object]] | None,
         custom_llm_provider: str | None,
+        deployment_model_name: str | None = None,
         kwargs: Mapping[str, object] | None = None,
     ) -> dict[str, object] | None:
         """
@@ -715,6 +728,8 @@ class WebSearchInterceptionLogger(CustomLogger):
             messages: Messages list from the request
             tools: Tools list from the request
             custom_llm_provider: Provider name
+            deployment_model_name: Selected Router deployment's model_name. Direct
+                SDK calls without a Router use the model argument instead.
 
         Returns:
             An AnthropicMessagesResponse dict if short-circuited, or None to
@@ -729,6 +744,8 @@ class WebSearchInterceptionLogger(CustomLogger):
         # Check if provider is in enabled list
         provider_str: Final = custom_llm_provider or ""
         if not self._intercepts(provider_str):
+            return None
+        if not self._model_is_enabled(deployment_model_name or model):
             return None
 
         # Only short-circuit for providers whose Anthropic Messages agentic loop
@@ -864,6 +881,13 @@ class WebSearchInterceptionLogger(CustomLogger):
                 custom_llm_provider = ""
         if not self._intercepts(custom_llm_provider):
             return None
+        deployment_model_name = (
+            (kwargs.get("litellm_metadata") or {}).get("deployment_model_name")
+            or (kwargs.get("metadata") or {}).get("deployment_model_name")
+            or kwargs.get("model", "")
+        )
+        if not self._model_is_enabled(deployment_model_name):
+            return None
 
         tools: Final[Sequence[dict[str, object]] | None] = kwargs.get("tools")
         if call_type == CallTypes.acompletion and _searches_through_web_search_options_on_the_responses_api(
@@ -971,6 +995,7 @@ class WebSearchInterceptionLogger(CustomLogger):
         """
         # Extract parameters from config
         enabled_providers_str: Final = config.get("enabled_providers", None)
+        enabled_models: Final = config.get("enabled_models", None)
         search_tool_name: Final = config.get("search_tool_name", None)
         max_agentic_loops: Final = config.get("max_agentic_loops", None)
 
@@ -989,6 +1014,7 @@ class WebSearchInterceptionLogger(CustomLogger):
 
         return cls(
             enabled_providers=enabled_providers,
+            enabled_models=enabled_models,
             search_tool_name=search_tool_name,
             max_agentic_loops=max_agentic_loops,
         )
@@ -1052,6 +1078,11 @@ class WebSearchInterceptionLogger(CustomLogger):
             verbose_logger.debug(
                 "WebSearchInterception: Skipping - provider %s not in %s", custom_llm_provider, self.enabled_providers
             )
+            return None
+        deployment_model_name = (kwargs.get("litellm_metadata") or {}).get(
+            "deployment_model_name"
+        ) or model
+        if not self._model_is_enabled(deployment_model_name):
             return None
 
         # Check if request has tools
@@ -1164,6 +1195,9 @@ class WebSearchInterceptionLogger(CustomLogger):
                 self.enabled_providers,
             )
             return False, {}
+        deployment_model_name = kwargs.get("deployment_model_name") or model
+        if not self._model_is_enabled(deployment_model_name):
+            return False, {}
 
         # Check if tools include any web search tool (LiteLLM standard or native)
         has_websearch_tool: Final = any(is_web_search_tool(t) for t in (tools or []))
@@ -1264,6 +1298,9 @@ class WebSearchInterceptionLogger(CustomLogger):
                 custom_llm_provider,
                 self.enabled_providers,
             )
+            return False, {}
+        deployment_model_name = kwargs.get("deployment_model_name") or model
+        if not self._model_is_enabled(deployment_model_name):
             return False, {}
 
         # Check if tools include any web search tool (strict check for chat completions)

@@ -527,6 +527,7 @@ async def _try_websearch_short_circuit(
     tools: list[dict] | None,
     custom_llm_provider: str | None,
     stream: bool | None,
+    deployment_model_name: str | None = None,
     kwargs: Mapping[str, object] | None = None,
 ) -> AnthropicMessagesResponse | AsyncIterator[object] | None:
     """
@@ -557,6 +558,7 @@ async def _try_websearch_short_circuit(
             messages=messages,
             tools=tools,
             custom_llm_provider=custom_llm_provider,
+            deployment_model_name=deployment_model_name,
             kwargs=kwargs,
         )
         if response is not None:
@@ -697,6 +699,7 @@ async def anthropic_messages(
         custom_llm_provider=custom_llm_provider,
         stream=original_stream,
         kwargs={**kwargs, "metadata": metadata},
+        deployment_model_name=(kwargs.get("litellm_metadata") or {}).get("deployment_model_name"),
     )
     if short_circuit_response is not None:
         return short_circuit_response

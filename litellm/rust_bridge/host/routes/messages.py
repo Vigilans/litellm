@@ -632,7 +632,11 @@ def short_circuits() -> bool:
 
     stock: Final[object] = WebSearchInterceptionLogger.try_short_circuit_search  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the logger annotates bare dicts
     return any(
-        isinstance(callback, WebSearchInterceptionLogger) and type(callback).try_short_circuit_search is not stock  # pyright: ignore[reportUnknownMemberType]  # the logger annotates bare dicts
+        isinstance(callback, WebSearchInterceptionLogger)
+        and (
+            type(callback).try_short_circuit_search is not stock
+            or "try_short_circuit_search" in vars(callback)
+        )  # pyright: ignore[reportUnknownMemberType]  # the logger annotates bare dicts
         for callback in litellm.callbacks
     )
 
@@ -668,12 +672,17 @@ def _entry_messages(
 def short_circuit(request: Mapping[str, object], stream: bool, hooked: bool) -> Awaitable[object]:
     kwargs: Final = {name: value for name, value in request.items() if name not in _ENTRY_PARAMS}
     messages, _ = _entry_messages(request, kwargs, hooked)
+    litellm_metadata: Final = kwargs.get("litellm_metadata")
+    deployment_model_name: Final = (
+        litellm_metadata.get("deployment_model_name") if isinstance(litellm_metadata, Mapping) else None
+    )
     return handler._try_websearch_short_circuit(  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]  # the handler's own short-circuit, which annotates bare dicts
         model=str(request["model"]),
         messages=messages,
         tools=cast(_JsonBlocks | None, request.get("tools")),  # cast-ok: handed on unchecked, as the handler does
         custom_llm_provider=_intercepted_provider(request),
         stream=stream or bool(kwargs.get(WEBSEARCH_CONVERTED_STREAM_KEY, False)),
+        deployment_model_name=deployment_model_name if isinstance(deployment_model_name, str) else None,
         kwargs={**kwargs, "metadata": request.get("metadata")},
     )
 
