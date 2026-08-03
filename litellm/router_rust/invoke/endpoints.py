@@ -3052,12 +3052,20 @@ class RustEndpoints:
     ) -> object:
         """`_asearch_with_fallbacks`: the search tool name (``search_tool_name``, else ``model``)
         routes as the model; the factory wrapper drops ``custom_llm_provider`` and ``client``."""
+        from litellm.search._context import search_router
+
         request: Final = dict(kwargs)
         search_tool_name: Final = request.get("search_tool_name", request.get("model"))
         if not search_tool_name:
             raise ValueError("search_tool_name or model parameter is required for search")
         request["model"] = search_tool_name
-        return await self._core.drive(PLANS["asearch"], request)
+        # Bind the Router handling this call so independent Router instances
+        # resolve model-backed providers against their own model groups.
+        token: Final = search_router.set(self._core.router)
+        try:
+            return await self._core.drive(PLANS["asearch"], request)
+        finally:
+            search_router.reset(token)
 
     # -- guardrails ---------------------------------------------------------------------------
 
