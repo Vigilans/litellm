@@ -547,6 +547,7 @@ PLANS: Final[Mapping[str, Plan]] = MappingProxyType(
         "anthropic_messages": _generic("anthropic_messages", "anthropic_messages"),
         "aresponses": _generic("aresponses"),
         "responses": _generic("responses", sync=True, single_attempt=False),
+        "_amodel_search": _generic("_amodel_search", "search.model_adapter.handler._call_selected_search_model"),
     }
 )
 
@@ -724,6 +725,7 @@ _DIRECT_ENDPOINTS: Final = frozenset(
         "priority_header_update",
         "aguardrail",
         "asearch",
+        "_amodel_search",
     }
 )
 
@@ -1325,6 +1327,8 @@ def _search_attempt(
     """One of the search tools named ``group`` at random, called with its provider, credentials and params under the request's."""
     import random
 
+    from litellm.types.utils import SearchProvidersSet
+
     tools: Final = [tool for tool in core.endpoints.search_tools if as_dict(tool).get("search_tool_name") == group]
     if not tools:
         raise ValueError(f"Search tool '{group}' not found in router.search_tools")
@@ -1333,6 +1337,14 @@ def _search_attempt(
     search_provider: Final = params.get("search_provider")
     if not search_provider:
         raise ValueError(f"search_provider not found in litellm_params for search tool '{group}'")
+    model_backed_search: Final = (
+        isinstance(search_provider, str)
+        and search_provider not in SearchProvidersSet
+        and search_provider in core.registry().names()
+    )
+    if model_backed_search:
+        kwargs["_model_search_num_retries"] = params.get("max_retries", core.resolved.num_retries)
+        kwargs["num_retries"] = 0
     search_params: Final = {
         key: value
         for source in (params, kwargs)
@@ -1511,7 +1523,8 @@ def stamp_error(
         case "retry_skip":
             stamp_retry_skip_deployment_id(error, kwargs)
         case "none":
-            pass
+            if plan.kind == "search" and "_model_search_num_retries" in kwargs:
+                error.num_retries = 0  # pyright: ignore[reportAttributeAccessIssue]  # model-backed search owns retries inside the model call
     if plan.stamp != "deployment" and plan.stamps_failed_deployment:
         # `_stamp_failed_attempt`: the deployment `_update_kwargs_with_deployment` put on the kwargs.
         stamp_failed_deployment_id(error, kwargs.get("model_info"))
@@ -3060,12 +3073,16 @@ class RustEndpoints:
             raise ValueError("search_tool_name or model parameter is required for search")
         request["model"] = search_tool_name
         # Bind the Router handling this call so independent Router instances
-        # resolve model-backed providers against their own model groups.
-        token: Final = search_router.set(self._core.router)
+        # resolve and execute model-backed providers on that same Router.
+        token: Final = search_router.set(self._core.public)
         try:
             return await self._core.drive(PLANS["asearch"], request)
         finally:
             search_router.reset(token)
+
+    async def _amodel_search(self, **kwargs: object) -> object:  # kwargs-ok: the model-backed search request
+        """Route a model-backed search call through the router's generic retry loop."""
+        return await self._ageneric(PLANS["_amodel_search"], kwargs)
 
     # -- guardrails ---------------------------------------------------------------------------
 
