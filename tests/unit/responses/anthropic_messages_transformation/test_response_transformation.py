@@ -161,6 +161,49 @@ class TestToolUseRestoration:
         assert output[0]["name"] == "spawn"
         assert output[0]["namespace"] == "collab"
 
+    def test_function_call_reports_no_encrypted_arguments(self):
+        """Codex marks its inter-agent tools as taking an encrypted argument and,
+        absent this field, delivers the plaintext as ciphertext the receiving
+        backend cannot decrypt."""
+        output = output_items(
+            [
+                {
+                    "type": "tool_use",
+                    "id": "tu_1",
+                    "name": "collab__spawn",
+                    "input": {"message": "plain delegated task"},
+                }
+            ],
+            tools=[NAMESPACE_TOOL],
+        )
+        assert output[0]["encrypted_function_args"] == []
+        assert "encrypted_function_args" not in output[0]["arguments"]
+
+    def test_no_encrypted_arguments_is_an_empty_list_not_null(self):
+        """Codex reads a missing or null field as unknown and keeps the encrypted
+        path, so only an explicit empty list selects plaintext delivery."""
+        item = output_items(
+            [{"type": "tool_use", "id": "tu_1", "name": "wait", "input": {}}],
+            tools=[FUNCTION_TOOL],
+        )[0]
+        assert "encrypted_function_args" in item
+        assert item["encrypted_function_args"] == []
+
+    def test_custom_tool_call_has_no_encrypted_arguments_field(self):
+        """The field describes `arguments`, which a custom tool call does not have."""
+        output = output_items(
+            [
+                {
+                    "type": "tool_use",
+                    "id": "tu_1",
+                    "name": "exec",
+                    "input": {"input": "echo hi"},
+                }
+            ],
+            tools=[CUSTOM_TOOL],
+        )
+        assert "encrypted_function_args" not in output[0]
+
     def test_unknown_tool_name_falls_back_to_function_call(self):
         """A server-side tool we never mapped must still reach the client rather
         than disappear from the output."""

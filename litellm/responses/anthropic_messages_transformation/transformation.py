@@ -638,6 +638,12 @@ def _translate_tool_use_block(
                 separators=(",", ":"),
                 ensure_ascii=False,
             ),
+            # Codex marks its inter-agent tools as taking an encrypted argument,
+            # which the Responses service supplies after generation; nothing on
+            # this path does, so report that none of them are. Omitting the field
+            # instead reads as unknown, and the plaintext arrives labelled as
+            # ciphertext the receiving backend then fails to decrypt.
+            "encrypted_function_args": [],
         }
 
     if identity is not None and identity.namespace is not None:

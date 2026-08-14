@@ -373,6 +373,22 @@ class TestFunctionToolCalls:
         assert types_of(events)[-1] == "response.output_item.done"
         assert events[-1].item.arguments == "{}"
 
+    @pytest.mark.asyncio
+    async def test_both_item_events_report_no_encrypted_arguments(self):
+        """Codex reads the completed item, so a marker present on only one of the
+        two events would leave the delivery path depending on which it sees."""
+        events = await collect(
+            [MESSAGE_START, *tool_use_block(0, "collab__spawn", ["{}"])],
+            tools=[NAMESPACE_TOOL],
+        )
+        items = [
+            event.item
+            for event in events
+            if event.type in ("response.output_item.added", "response.output_item.done")
+        ]
+        assert len(items) == 2
+        assert [item.encrypted_function_args for item in items] == [[], []]
+
 
 class TestCustomToolCalls:
     CHUNKS = ['{"input":', ' "echo ', '\\"hi', '\\" $V"}']
