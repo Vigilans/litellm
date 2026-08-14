@@ -517,10 +517,9 @@ def translate_anthropic_messages_response_to_responses_api_response(
             output.append(item)
 
     stop_reason = response.get("stop_reason")
-    status, incomplete_details = _map_stop_reason(
+    status, incomplete_details, error = _map_stop_reason(
         stop_reason,
         has_output=bool(output),
-        model=response.get("model") or "",
     )
     return ResponsesAPIResponse(
         id=cast(str, response.get("id")),
@@ -530,6 +529,7 @@ def translate_anthropic_messages_response_to_responses_api_response(
         output=cast(Any, output),
         status=status,
         incomplete_details=incomplete_details,
+        error=error,
         usage=translate_usage(cast(dict[str, Any] | None, response.get("usage"))),
         instructions=request.get("instructions"),
         metadata=request.get("metadata"),
@@ -682,21 +682,43 @@ def translate_usage(usage: dict[str, Any] | None) -> ResponseAPIUsage | None:
 def _map_stop_reason(
     stop_reason: str | None,
     has_output: bool,
-    model: str,
-) -> tuple[ResponsesAPIStatus, dict[str, str] | None]:
+) -> tuple[ResponsesAPIStatus, dict[str, str] | None, dict[str, str] | None]:
     """
-    ``incomplete_details.reason`` only admits ``max_output_tokens`` and
-    ``content_filter``, so an exhausted context window has no honest reason to
-    report. Anthropic answers it with a 200 carrying whatever was generated,
-    while the Responses API rejects an oversized request outright; follow the
-    latter once there is nothing to hand back.
+    Anthropic answers some stops with a 200 that carries nothing usable. A
+    ``refusal`` is a content-policy block that hands back an empty body, and an
+    exhausted context window with no output is the same dead end; reported as a
+    "completed" empty turn they end the caller's turn with no signal, so both
+    become a ``failed`` status carrying an ``error``. The code has to name a
+    condition the client already knows, because a client that cannot classify the
+    failure treats it as a broken stream and retries the whole request; a refusal
+    is reported with the same ``cyber_policy`` code the Copilot backend raises for
+    the equivalent block on its native models. ``incomplete_details.reason`` only
+    admits ``max_output_tokens`` and ``content_filter``, so a context window that
+    still generated partial output is reported as ``max_output_tokens`` instead.
     """
+    if stop_reason == "refusal":
+        return (
+            "failed",
+            None,
+            {
+                "code": "cyber_policy",
+                "message": (
+                    "This request was flagged for possible cybersecurity risk and "
+                    "blocked under the provider's usage policy (stop_reason: "
+                    "refusal). Try rephrasing the request, or configure a content "
+                    "policy fallback model."
+                ),
+            },
+        )
     if stop_reason == "model_context_window_exceeded" and not has_output:
-        raise litellm.ContextWindowExceededError(
-            message="The input exceeds the model's context window.",
-            model=model,
-            llm_provider="",
+        return (
+            "failed",
+            None,
+            {
+                "code": "context_length_exceeded",
+                "message": "The input exceeds the model's context window.",
+            },
         )
     if stop_reason in ("max_tokens", "model_context_window_exceeded"):
-        return "incomplete", {"reason": "max_output_tokens"}
-    return "completed", None
+        return "incomplete", {"reason": "max_output_tokens"}, None
+    return "completed", None, None

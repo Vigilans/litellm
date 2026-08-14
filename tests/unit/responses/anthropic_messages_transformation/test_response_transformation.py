@@ -1,8 +1,5 @@
 import json
 
-import pytest
-
-import litellm
 from litellm.responses.anthropic_messages_transformation.tool_translation import (
     translate_tools,
 )
@@ -236,8 +233,10 @@ class TestStatusAndUsage:
     def test_exhausted_context_window_without_output_is_an_error(self):
         """Reporting the live failure as `max_output_tokens` sent callers after
         an output limit they never set, when the input was what overflowed."""
-        with pytest.raises(litellm.ContextWindowExceededError, match="context window"):
-            translate([], stop_reason="model_context_window_exceeded")
+        response = translate([], stop_reason="model_context_window_exceeded")
+        assert response.status == "failed"
+        assert response.error["code"] == "context_length_exceeded"
+        assert "context window" in response.error["message"]
 
     def test_exhausted_context_window_keeps_a_partial_answer(self):
         response = translate(
@@ -247,6 +246,30 @@ class TestStatusAndUsage:
         assert response.status == "incomplete"
         assert response.incomplete_details.reason == "max_output_tokens"
         assert response.output[0].content[0].text == "partial"
+
+    def test_refusal_is_a_failed_response_carrying_an_error(self):
+        """Anthropic returns a 200 with an empty body here; reporting it as a
+        completed empty turn left the caller ending silently with no report."""
+        response = translate([], stop_reason="refusal")
+        assert response.status == "failed"
+        assert "cybersecurity" in response.error["message"]
+
+    def test_refusal_names_the_backend_content_policy_code(self):
+        """A client that cannot classify the failure treats the turn as a broken
+        stream and retries; ``cyber_policy`` is the code the Copilot backend
+        already raises for the equivalent block on its native models."""
+        assert translate([], stop_reason="refusal").error["code"] == "cyber_policy"
+
+    def test_refusal_is_an_error_even_with_partial_output(self):
+        """Unlike an exhausted context window, a refusal is a policy block, so it
+        fails rather than handing back whatever preceded it."""
+        response = translate(
+            [{"type": "text", "text": "partial"}], stop_reason="refusal"
+        )
+        assert response.status == "failed"
+
+    def test_a_normal_answer_carries_no_error(self):
+        assert translate([], stop_reason="end_turn").error is None
 
     def test_completed_response_has_no_incomplete_details(self):
         assert translate([], stop_reason="end_turn").incomplete_details is None

@@ -34,6 +34,7 @@ from litellm.types.llms.openai import (
     ReasoningSummaryTextDoneEvent,
     ResponseCompletedEvent,
     ResponseCreatedEvent,
+    ResponseFailedEvent,
     ResponseIncompleteEvent,
     ResponseInProgressEvent,
     ResponsePartAddedEvent,
@@ -459,6 +460,14 @@ class AnthropicMessagesToResponsesStreamIterator:
 
     def _on_message_stop(self) -> list[BaseLiteLLMOpenAIResponseObject]:
         response = self._snapshot_final()
+        if response.status == "failed":
+            return [
+                ResponseFailedEvent(
+                    type=ResponsesAPIStreamEvents.RESPONSE_FAILED,
+                    response=response,
+                    sequence_number=self._next_sequence(),
+                )
+            ]
         if response.status == "incomplete":
             return [
                 ResponseIncompleteEvent(

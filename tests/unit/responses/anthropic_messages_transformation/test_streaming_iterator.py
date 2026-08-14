@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-import litellm
 from litellm.responses.anthropic_messages_transformation.streaming_iterator import (
     AnthropicMessagesToResponsesStreamIterator,
 )
@@ -150,16 +149,17 @@ class TestLifecycle:
         assert events[-1].response.incomplete_details.reason == "max_output_tokens"
 
     @pytest.mark.asyncio
-    async def test_exhausted_context_window_without_output_raises(self):
+    async def test_exhausted_context_window_without_output_fails(self):
         """The live failure streamed, so the error has to surface here too."""
-        with pytest.raises(litellm.ContextWindowExceededError, match="context window"):
-            await collect(
-                [
-                    MESSAGE_START,
-                    message_delta(stop_reason="model_context_window_exceeded"),
-                    {"type": "message_stop"},
-                ]
-            )
+        events = await collect(
+            [
+                MESSAGE_START,
+                message_delta(stop_reason="model_context_window_exceeded"),
+                {"type": "message_stop"},
+            ]
+        )
+        assert events[-1].type == "response.failed"
+        assert events[-1].response.error["code"] == "context_length_exceeded"
 
     @pytest.mark.asyncio
     async def test_exhausted_context_window_keeps_a_partial_answer(self):
@@ -173,6 +173,35 @@ class TestLifecycle:
         )
         assert events[-1].type == "response.incomplete"
         assert events[-1].response.output[0].content[0].text == "partial"
+
+    @pytest.mark.asyncio
+    async def test_refusal_ends_the_stream_with_a_failed_event(self):
+        """The refusal streams as a bare stop_reason with no content, so the
+        terminal event is the only place the report can reach the caller."""
+        events = await collect(
+            [
+                MESSAGE_START,
+                message_delta(stop_reason="refusal"),
+                {"type": "message_stop"},
+            ]
+        )
+        assert events[-1].type == "response.failed"
+        assert events[-1].response.error["code"] == "cyber_policy"
+        assert "cybersecurity" in events[-1].response.error["message"]
+
+    @pytest.mark.asyncio
+    async def test_refusal_still_closes_the_stream(self):
+        """A client waiting on a terminal event retries the whole request when
+        the stream just ends, so the failure has to be the last event."""
+        events = await collect(
+            [
+                MESSAGE_START,
+                message_delta(stop_reason="refusal"),
+                {"type": "message_stop"},
+            ]
+        )
+        assert "response.completed" not in types_of(events)
+        assert len([e for e in events if e.type == "response.failed"]) == 1
 
     @pytest.mark.asyncio
     async def test_usage_is_accumulated_across_start_and_delta(self):
