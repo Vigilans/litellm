@@ -445,7 +445,7 @@ def _translate_tool_call_output(item: dict[str, Any]) -> dict[str, Any]:
         blocks = (
             _translate_message_content(output) if _is_content_part_list(output) else []
         )
-        content = blocks or json.dumps(
+        content = _merge_text_only_blocks(blocks) or json.dumps(
             output, separators=(",", ":"), ensure_ascii=False
         )
     return {
@@ -453,6 +453,20 @@ def _translate_tool_call_output(item: dict[str, Any]) -> dict[str, Any]:
         "tool_use_id": item.get("call_id"),
         "content": content,
     }
+
+
+def _merge_text_only_blocks(blocks: list[dict[str, Any]]) -> Any:
+    """
+    A client that splits one tool result across several text parts (Codex sends
+    the ``Script completed`` banner apart from the command output) reads the
+    concatenation of those parts on a native Responses backend, so joining them
+    here shows Claude the same string; gateways that forward only the first block
+    otherwise drop the output the model was meant to see. Blocks are left alone
+    once an image or document is among them, where the split carries meaning.
+    """
+    if len(blocks) < 2 or any(block.get("type") != "text" for block in blocks):
+        return blocks
+    return "".join(block.get("text") or "" for block in blocks)
 
 
 def _is_content_part_list(output: Any) -> bool:

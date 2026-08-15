@@ -608,6 +608,97 @@ class TestMultiTurnReplay:
             {"type": "text", "text": "done"}
         ]
 
+    def test_split_text_tool_output_is_merged(self):
+        """Codex sends the banner and the command output as separate parts, and a
+        gateway that forwards only the first left the model reporting an empty
+        command; Anthropic concatenates the parts, so the merged string is what
+        the model reads either way."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": [
+                        {"type": "input_text", "text": "Script completed\nOutput:\n"},
+                        {"type": "input_text", "text": "total 4\ndrwxr-xr-x 1 root\n"},
+                    ],
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        assert request["messages"][2]["content"][0] == {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": "Script completed\nOutput:\ntotal 4\ndrwxr-xr-x 1 root\n",
+        }
+
+    def test_merged_tool_output_adds_no_separator(self):
+        """A native Responses backend concatenates the parts with nothing between
+        them, down to a part the client truncated mid-word, so a separator here
+        would show Claude a different string than the one GPT reads."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": [
+                        {"type": "input_text", "text": "### Get-ChildItem C:\\ski"},
+                        {"type": "input_text", "text": "Exit code: 0\n"},
+                    ],
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        assert (
+            request["messages"][2]["content"][0]["content"]
+            == "### Get-ChildItem C:\\skiExit code: 0\n"
+        )
+
+    def test_tool_output_keeps_blocks_when_an_image_is_present(self):
+        """The split carries meaning once a part is not text, and merging would
+        have to drop the image or stringify it."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": [
+                        {"type": "input_text", "text": "before"},
+                        {
+                            "type": "input_image",
+                            "detail": "high",
+                            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+                        },
+                        {"type": "input_text", "text": "after"},
+                    ],
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        content = request["messages"][2]["content"][0]["content"]
+        assert [block["type"] for block in content] == ["text", "image", "text"]
+
     def test_untagged_tool_output_is_still_serialized(self):
         """A function may return arbitrary JSON, which is not a part list."""
         request = translate(
