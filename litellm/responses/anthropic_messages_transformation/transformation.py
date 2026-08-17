@@ -248,7 +248,7 @@ def _translate_input_item(
         return
 
     if item_type in ("function_call_output", "custom_tool_call_output"):
-        _append_state_blocks(state, "user", [_translate_tool_call_output(item)])
+        _append_tool_result(state, _translate_tool_call_output(item))
         return
 
     if item_type == "reasoning":
@@ -269,6 +269,44 @@ def _append_state_blocks(
     if role == "assistant":
         state.flush_pending_system()
     _append_blocks(state.messages, role, blocks)
+
+
+def _append_tool_result(state: _InputTranslationState, block: dict[str, Any]) -> None:
+    """
+    Codex reports one command as several outputs sharing a call id, the
+    ``Script completed`` banner apart from the command output. Anthropic rejects
+    a tool_use carrying more than one result, which stalls every later turn of
+    the conversation since the duplicate stays in the replayed history, so the
+    outputs fold into the one result their parts would have formed.
+    """
+    existing = _find_tool_result(state.messages, block.get("tool_use_id"))
+    if existing is None:
+        _append_state_blocks(state, "user", [block])
+        return
+    existing["content"] = _merge_text_only_blocks(
+        _as_content_blocks(existing.get("content"))
+        + _as_content_blocks(block.get("content"))
+    )
+
+
+def _find_tool_result(
+    messages: list[dict[str, Any]], tool_use_id: Any
+) -> dict[str, Any] | None:
+    if tool_use_id is None or not messages or messages[-1]["role"] != "user":
+        return None
+    for block in messages[-1]["content"]:
+        if (
+            block.get("type") == "tool_result"
+            and block.get("tool_use_id") == tool_use_id
+        ):
+            return block
+    return None
+
+
+def _as_content_blocks(content: Any) -> list[dict[str, Any]]:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return content if isinstance(content, list) else []
 
 
 def _append_blocks(

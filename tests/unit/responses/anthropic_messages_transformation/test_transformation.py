@@ -639,6 +639,103 @@ class TestMultiTurnReplay:
             "content": "Script completed\nOutput:\ntotal 4\ndrwxr-xr-x 1 root\n",
         }
 
+    def test_repeated_tool_output_becomes_one_result(self):
+        """Codex also splits that same banner and output across two output items
+        under one call id, and Anthropic rejects a tool_use carrying more than
+        one result, which stalled every later turn since the duplicate stayed in
+        the replayed history."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "Script completed\nOutput:\n",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "hello\n",
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        assert request["messages"][2]["content"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "c1",
+                "content": "Script completed\nOutput:\nhello\n",
+            }
+        ]
+
+    def test_results_for_different_calls_stay_apart(self):
+        """Parallel tool calls each need their own result."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "a",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "b",
+                    "name": "exec",
+                    "input": "",
+                },
+                {"type": "custom_tool_call_output", "call_id": "a", "output": "AAA"},
+                {"type": "custom_tool_call_output", "call_id": "b", "output": "BBB"},
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        results = request["messages"][2]["content"]
+        assert [(r["tool_use_id"], r["content"]) for r in results] == [
+            ("a", "AAA"),
+            ("b", "BBB"),
+        ]
+
+    def test_repeated_tool_output_keeps_an_image(self):
+        """Folding the outputs must not flatten a screenshot into text."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "before",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": [
+                        {
+                            "type": "input_image",
+                            "detail": "high",
+                            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+                        }
+                    ],
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        results = request["messages"][2]["content"]
+        assert len(results) == 1
+        assert [b["type"] for b in results[0]["content"]] == ["text", "image"]
+
     def test_merged_tool_output_adds_no_separator(self):
         """A native Responses backend concatenates the parts with nothing between
         them, down to a part the client truncated mid-word, so a separator here
