@@ -6690,6 +6690,7 @@ def completion(
             "allowed_openai_params": allowed_openai_params,
             "base_model": base_model,
         }
+
         provider_reasoning_effort: Final = reasoning_effort_with_summary_alias(
             resolved_reasoning_effort,
             provider_params,

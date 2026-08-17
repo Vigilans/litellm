@@ -546,6 +546,21 @@ def responses_api_bridge_check(
         model_info["mode"] = "responses"
         model = model.replace("responses/", "")
 
+    # Auto-bridge to Responses API when web_search_options is requested
+    # and the model supports web search and the /v1/responses endpoint,
+    # but its current mode is not already "responses". The bridge
+    # converts web_search_options into a web_search_preview tool.
+    supported_endpoints: Final = model_info.get("supported_endpoints")
+    if (
+        web_search_options is not None
+        and model_info.get("mode") != "responses"
+        and model_info.get("supports_web_search") is True
+        and isinstance(supported_endpoints, Sequence)
+        and not isinstance(supported_endpoints, str)
+        and "/v1/responses" in supported_endpoints
+    ):
+        model_info["mode"] = "responses"
+
     # Function tools with explicit active reasoning bridge on GPT-5.4+. With effort unset,
     # OpenAI/Azure and Responses-capable Mantle endpoints bridge only GPT-5.6+ whose map
     # default is not "none". Custom OpenAI-compatible endpoints keep unset effort on chat.
