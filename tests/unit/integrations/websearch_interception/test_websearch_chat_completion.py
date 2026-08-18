@@ -45,6 +45,57 @@ def websearch_logger():
 
 
 @pytest.mark.asyncio
+async def test_websearch_chat_completion_detects_tool_calls_across_choices():
+    """A search call is picked up from any choice, not only the first."""
+    response = ModelResponse(
+        choices=[
+            {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {"role": "assistant", "content": "Searching."},
+            },
+            {
+                "finish_reason": "tool_calls",
+                "index": 1,
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "litellm_web_search",
+                                "arguments": '{"query":"latest release"}',
+                            },
+                        }
+                    ],
+                },
+            },
+        ]
+    )
+
+    should_run, tool_calls = await WebSearchInterceptionLogger(
+        enabled_providers=[LlmProviders.OPENAI]
+    ).async_should_run_chat_completion_agentic_loop(
+        response=response,
+        model="gpt-4o",
+        messages=[],
+        tools=[
+            {
+                "type": "function",
+                "function": {"name": "litellm_web_search"},
+            }
+        ],
+        stream=False,
+        custom_llm_provider="openai",
+        kwargs={},
+    )
+
+    assert should_run is True
+    assert tool_calls["tool_calls"][0]["input"] == {"query": "latest release"}
+
+
+@pytest.mark.asyncio
 async def test_websearch_chat_completion_hook_detection():
     """Test that websearch hook correctly detects tool calls in response."""
     from litellm.types.utils import (
