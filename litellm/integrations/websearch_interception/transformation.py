@@ -253,25 +253,20 @@ class WebSearchTransformation:
             verbose_logger.debug("WebSearchInterception: Response has empty choices")
             return False, []
 
-        # Get first choice's message
-        first_choice: Final = choices[0]
-        if isinstance(first_choice, dict):
-            message = first_choice.get("message", {})
-        else:
-            message = getattr(first_choice, "message", None)
-
-        if not message:
-            verbose_logger.debug("WebSearchInterception: First choice has no message")
-            return False, []
-
-        # Get tool_calls from message
-        if isinstance(message, dict):
-            openai_tool_calls = message.get("tool_calls", [])
-        else:
-            openai_tool_calls = getattr(message, "tool_calls", None) or []
+        # Collect tool_calls from every choice: with n > 1 the search call can
+        # come back in any of them.
+        openai_tool_calls: Final[list] = []
+        for choice in choices:
+            message = choice.get("message") if isinstance(choice, dict) else getattr(choice, "message", None)
+            if not message:
+                continue
+            if isinstance(message, dict):
+                openai_tool_calls.extend(message.get("tool_calls") or [])
+            else:
+                openai_tool_calls.extend(getattr(message, "tool_calls", None) or [])
 
         if not openai_tool_calls:
-            verbose_logger.debug("WebSearchInterception: Message has no tool_calls")
+            verbose_logger.debug("WebSearchInterception: Response has no tool_calls")
             return False, []
 
         # Find all WebSearch tool calls
