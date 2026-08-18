@@ -643,6 +643,7 @@ async def test_async_pre_call_deployment_hook_provider_from_top_level_kwargs():
         ],
         "custom_llm_provider": "bedrock",
         "api_key": "fake-key",
+        "tool_choice": {"type": "tool", "name": "web_search"},
     }
 
     result = await logger.async_pre_call_deployment_hook(kwargs=kwargs, call_type=None)
@@ -658,6 +659,8 @@ async def test_async_pre_call_deployment_hook_provider_from_top_level_kwargs():
     assert any(
         t.get("type") == "function" and t.get("function", {}).get("name") == "other_tool" for t in result["tools"]
     )
+    # The forced choice follows the tool it named through the rewrite.
+    assert result["tool_choice"] == {"type": "tool", "name": "litellm_web_search"}
 
 
 @pytest.mark.asyncio

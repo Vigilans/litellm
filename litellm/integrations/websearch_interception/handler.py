@@ -939,7 +939,18 @@ class WebSearchInterceptionLogger(CustomLogger):
         converted_request: Final = {
             **kwargs,
             "tools": converted_tools,
-            **_tool_choice_naming_litellm_web_search(kwargs, lambda tool: is_search_tool(dict(tool))),
+            **(
+                {
+                    "tool_choice": self._sync_forced_tool_choice(
+                        _tool_choice_naming_litellm_web_search(kwargs, lambda tool: is_search_tool(dict(tool)))[
+                            "tool_choice"
+                        ],
+                        converted_tools,
+                    )
+                }
+                if "tool_choice" in kwargs
+                else {}
+            ),
         }
         converted_kwargs: Final = (
             converted_request if call_type == CallTypes.acompletion else self._with_max_agentic_loops(converted_request)
@@ -967,7 +978,16 @@ class WebSearchInterceptionLogger(CustomLogger):
         converted_kwargs: Final = {
             **_kept_on_the_responses_agentic_loop(kwargs, tools),
             "tools": converted_tools,
-            **_tool_choice_naming_litellm_web_search(kwargs, is_web_search_tool_responses),
+            **(
+                {
+                    "tool_choice": self._sync_forced_responses_tool_choice(
+                        _tool_choice_naming_litellm_web_search(kwargs, is_web_search_tool_responses)["tool_choice"],
+                        converted_tools,
+                    )
+                }
+                if "tool_choice" in kwargs
+                else {}
+            ),
         }
 
         if kwargs.get("stream"):
@@ -1050,6 +1070,18 @@ class WebSearchInterceptionLogger(CustomLogger):
         if tool_choice.get("name") in converted_names:
             return tool_choice
         return {**tool_choice, "name": LITELLM_WEB_SEARCH_TOOL_NAME}
+
+    @classmethod
+    def _sync_forced_responses_tool_choice(
+        cls, tool_choice: object, converted_tools: Sequence[Mapping[str, object]]
+    ) -> object:
+        """Repoint a Responses ``tool_choice`` that forces the hosted web search
+        tool at ``litellm_web_search``, the function tool that replaced it.
+        """
+        choice_type: Final = tool_choice.get("type") if isinstance(tool_choice, dict) else None
+        if isinstance(choice_type, str) and choice_type.startswith("web_search"):
+            return {"type": "function", "name": LITELLM_WEB_SEARCH_TOOL_NAME}
+        return cls._sync_forced_tool_choice(tool_choice, converted_tools)
 
     async def async_pre_request_hook(self, model: str, messages: list[dict], kwargs: dict) -> dict | None:
         """
@@ -1921,8 +1953,11 @@ class WebSearchInterceptionLogger(CustomLogger):
         (``has_logged_async_success``) which silently prevents the initial
         call's spend from being recorded — the root cause of the
         SpendLog / AWS billing mismatch.
+
+        ``tool_choice`` is excluded because the patch supplies the rerun value;
+        keeping the caller's copy here would pass the argument twice.
         """
-        _internal_keys: Final = {"litellm_logging_obj"}
+        _internal_keys: Final = {"litellm_logging_obj", "tool_choice"}
         return {
             k: v for k, v in kwargs.items() if not k.startswith("_websearch_interception") and k not in _internal_keys
         }
