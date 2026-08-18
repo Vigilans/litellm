@@ -41,6 +41,9 @@ from litellm.types.llms.openai import (
     ResponsesAPIOptionalRequestParams,
     ResponsesAPIResponse,
     ResponsesAPIStreamEvents,
+    WebSearchCallCompletedEvent,
+    WebSearchCallInProgressEvent,
+    WebSearchCallSearchingEvent,
 )
 
 from .tool_translation import ToolTranslationContext, unwrap_custom_tool_input
@@ -216,7 +219,7 @@ class AnthropicMessagesToResponsesStreamIterator:
             OutputItemAddedEvent(
                 type=ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED,
                 output_index=output_index,
-                item=BaseLiteLLMOpenAIResponseObject(**item),
+                item=BaseLiteLLMOpenAIResponseObject(**self._added_item_payload(item)),
                 sequence_number=self._next_sequence(),
             )
         ]
@@ -244,7 +247,24 @@ class AnthropicMessagesToResponsesStreamIterator:
                     sequence_number=self._next_sequence(),
                 )
             )
+        elif item.get("type") == "web_search_call":
+            events.append(
+                WebSearchCallInProgressEvent(
+                    type=ResponsesAPIStreamEvents.WEB_SEARCH_CALL_IN_PROGRESS,
+                    item_id=str(item.get("id") or item_id),
+                    output_index=output_index,
+                    sequence_number=self._next_sequence(),
+                )
+            )
         return events
+
+    @staticmethod
+    def _added_item_payload(item: dict[str, Any]) -> dict[str, Any]:
+        """A search is announced as running; it reaches completed through its own
+        lifecycle events, so the added item cannot already claim it."""
+        if item.get("type") != "web_search_call":
+            return item
+        return {**item, "status": "in_progress"}
 
     def _on_content_block_delta(
         self, chunk: dict[str, Any]
@@ -297,6 +317,10 @@ class AnthropicMessagesToResponsesStreamIterator:
                 # nothing can be emitted until the object parses: fragments split
                 # mid-escape or mid-key are not decodable on their own.
                 return []
+            if open_block.block.get("type") == "server_tool_use":
+                # A provider-run search has no arguments event on this API — the
+                # query rides on the web_search_call item itself.
+                return []
             return [
                 FunctionCallArgumentsDeltaEvent(
                     type=ResponsesAPIStreamEvents.FUNCTION_CALL_ARGUMENTS_DELTA,
@@ -346,7 +370,7 @@ class AnthropicMessagesToResponsesStreamIterator:
             block["thinking"] = open_block.text
             if open_block.signature:
                 block["signature"] = open_block.signature
-        elif block_type == "tool_use":
+        elif block_type in ("tool_use", "server_tool_use"):
             block["input"] = self._parse_tool_input(open_block)
         return block
 
@@ -413,6 +437,23 @@ class AnthropicMessagesToResponsesStreamIterator:
                     part=BaseLiteLLMOpenAIResponseObject(
                         type="summary_text", text=open_block.text
                     ),
+                    sequence_number=self._next_sequence(),
+                ),
+            ]
+
+        if block_type == "server_tool_use" and item.get("type") == "web_search_call":
+            search_item_id = str(item.get("id") or open_block.item_id)
+            return [
+                WebSearchCallSearchingEvent(
+                    type=ResponsesAPIStreamEvents.WEB_SEARCH_CALL_SEARCHING,
+                    item_id=search_item_id,
+                    output_index=open_block.output_index,
+                    sequence_number=self._next_sequence(),
+                ),
+                WebSearchCallCompletedEvent(
+                    type=ResponsesAPIStreamEvents.WEB_SEARCH_CALL_COMPLETED,
+                    item_id=search_item_id,
+                    output_index=open_block.output_index,
                     sequence_number=self._next_sequence(),
                 ),
             ]

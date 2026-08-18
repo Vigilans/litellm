@@ -685,6 +685,9 @@ def translate_anthropic_messages_response_to_responses_api_response(
     for index, block in enumerate(response.get("content") or []):
         if not isinstance(block, dict):
             continue
+        if block.get("type") == "web_search_tool_result":
+            _apply_web_search_result(cast(dict[str, Any], block), output)
+            continue
         item = translate_content_block_to_output_item(
             block=cast(dict[str, Any], block),
             item_id=f"{response.get('id')}_{index}",
@@ -779,11 +782,54 @@ def translate_content_block_to_output_item(
     if block_type == "tool_use":
         return _translate_tool_use_block(block, item_id, tool_context)
 
+    if block_type == "server_tool_use" and block.get("name") == "web_search":
+        return _translate_web_search_call_block(block, item_id)
+
     verbose_logger.debug(
         "Anthropic messages -> Responses: dropping unsupported content block %s.",
         block_type,
     )
     return None
+
+
+def _translate_web_search_call_block(
+    block: dict[str, Any],
+    item_id: str,
+) -> dict[str, Any]:
+    """
+    A provider-run search arrives as ``server_tool_use``; the Responses shape for
+    the same thing is a ``web_search_call`` output item carrying the query.
+
+    The Anthropic ``srvtoolu_`` id becomes the item id, so the result block that
+    follows can be paired with this call.
+    """
+    tool_input = block.get("input")
+    query = tool_input.get("query") if isinstance(tool_input, dict) else None
+    return {
+        "type": "web_search_call",
+        "id": block.get("id") or item_id,
+        "status": "completed",
+        "action": {"type": "search", "query": query if isinstance(query, str) else ""},
+    }
+
+
+def _apply_web_search_result(
+    block: dict[str, Any],
+    output: list[dict[str, Any]],
+) -> None:
+    """
+    The results themselves have no Responses item — the reply the model writes
+    from them carries the content. Only a failed search changes what the client
+    can see, and it belongs on the call that failed.
+    """
+    content = block.get("content")
+    if not isinstance(content, dict) or content.get("type") != "web_search_tool_result_error":
+        return
+    tool_use_id = block.get("tool_use_id")
+    for item in output:
+        if item.get("type") == "web_search_call" and item.get("id") == tool_use_id:
+            item["status"] = "failed"
+            return
 
 
 def _translate_tool_use_block(

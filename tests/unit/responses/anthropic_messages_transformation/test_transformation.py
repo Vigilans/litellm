@@ -257,6 +257,23 @@ class TestSystemAndMessages:
         ).request
         assert len(request["messages"]) == 1
 
+    def test_replayed_web_search_call_is_dropped(self):
+        """A client replays the previous turn's output, search calls included.
+        Anthropic can only accept one back with the result payload it issued, so
+        the call is dropped rather than replayed without its evidence."""
+        request = translate(
+            [
+                {
+                    "type": "web_search_call",
+                    "id": "srvtoolu_1",
+                    "status": "completed",
+                    "action": {"type": "search", "query": "ai news"},
+                },
+                user_message("hi"),
+            ]
+        ).request
+        assert len(request["messages"]) == 1
+
 
 class TestContentParts:
     def test_input_image_url_maps_to_image_block(self):

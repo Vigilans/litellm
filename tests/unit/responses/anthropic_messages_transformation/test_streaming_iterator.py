@@ -91,6 +91,26 @@ def tool_use_block(index, name, json_chunks, call_id="tu_1"):
     yield {"type": "content_block_stop", "index": index}
 
 
+def web_search_block(index, json_chunks, call_id="srvtoolu_1"):
+    yield {
+        "type": "content_block_start",
+        "index": index,
+        "content_block": {
+            "type": "server_tool_use",
+            "id": call_id,
+            "name": "web_search",
+            "input": {},
+        },
+    }
+    for chunk in json_chunks:
+        yield {
+            "type": "content_block_delta",
+            "index": index,
+            "delta": {"type": "input_json_delta", "partial_json": chunk},
+        }
+    yield {"type": "content_block_stop", "index": index}
+
+
 async def byte_stream(chunks):
     for chunk in chunks:
         yield f"event: {chunk['type']}\ndata: {json.dumps(chunk)}\n\n".encode()
@@ -645,3 +665,43 @@ class TestBlocksWithNoOutputItem:
             if e.type == "response.output_item.added"
         }
         assert added == {index: item.id for index, item in enumerate(output)}
+
+
+class TestWebSearchCalls:
+    """A search the provider ran streams as a server_tool_use block; on this API
+    it is a web_search_call item with its own lifecycle events."""
+
+    @pytest.mark.asyncio
+    async def test_web_search_event_sequence(self):
+        events = await collect(
+            [MESSAGE_START, *web_search_block(0, ['{"query"', ': "ai news"}'])]
+        )
+        assert types_of(events)[2:] == [
+            "response.output_item.added",
+            "response.web_search_call.in_progress",
+            "response.web_search_call.searching",
+            "response.web_search_call.completed",
+            "response.output_item.done",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_call_is_announced_running_and_finishes_with_the_query(self):
+        events = await collect(
+            [MESSAGE_START, *web_search_block(0, ['{"query"', ': "ai news"}'])]
+        )
+        added = next(e for e in events if e.type == "response.output_item.added")
+        done = next(e for e in events if e.type == "response.output_item.done")
+
+        assert added.item.type == "web_search_call"
+        assert added.item.status == "in_progress"
+        assert done.item.status == "completed"
+        assert done.item.action["query"] == "ai news"
+
+    @pytest.mark.asyncio
+    async def test_the_lifecycle_events_address_the_search_item(self):
+        events = await collect(
+            [MESSAGE_START, *web_search_block(0, ['{"query": "ai news"}'])]
+        )
+        search_events = [e for e in events if "web_search_call" in e.type.value]
+        assert {e.item_id for e in search_events} == {"srvtoolu_1"}
+        assert {e.output_index for e in search_events} == {0}

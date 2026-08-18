@@ -95,7 +95,7 @@ class TestContentBlockMapping:
     def test_unknown_blocks_are_dropped_without_losing_the_rest(self):
         output = output_items(
             [
-                {"type": "server_tool_use", "id": "st_1", "name": "web_search"},
+                {"type": "server_tool_use", "id": "st_1", "name": "code_execution"},
                 {"type": "text", "text": "kept"},
             ]
         )
@@ -107,6 +107,62 @@ class TestContentBlockMapping:
             [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
         )
         assert output[0]["id"] != output[1]["id"]
+
+
+class TestWebSearchTranslation:
+    """A search the provider ran arrives as a server_tool_use / web_search_tool_result
+    pair; the Responses shape for it is a single web_search_call item."""
+
+    def test_server_tool_use_becomes_a_web_search_call(self):
+        output = output_items(
+            [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "latest ai news"},
+                },
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": [
+                        {
+                            "type": "web_search_result",
+                            "url": "https://example.com",
+                            "title": "Example",
+                        }
+                    ],
+                },
+                {"type": "text", "text": "answer"},
+            ]
+        )
+        assert [item["type"] for item in output] == ["web_search_call", "message"]
+        assert output[0]["id"] == "srvtoolu_1"
+        assert output[0]["status"] == "completed"
+        assert output[0]["action"]["type"] == "search"
+        assert output[0]["action"]["query"] == "latest ai news"
+
+    def test_failed_search_is_reported_on_the_call(self):
+        output = output_items(
+            [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "latest ai news"},
+                },
+                {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": {
+                        "type": "web_search_tool_result_error",
+                        "error_code": "max_uses_exceeded",
+                    },
+                },
+            ]
+        )
+        assert [item["type"] for item in output] == ["web_search_call"]
+        assert output[0]["status"] == "failed"
 
 
 class TestToolUseRestoration:
