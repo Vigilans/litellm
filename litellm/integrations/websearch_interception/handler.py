@@ -2301,20 +2301,30 @@ class WebSearchInterceptionLogger(CustomLogger):
                 if provider_domain_filter is None
                 else {"search_domain_filter": provider_domain_filter}
             )
-            with billed_separately():
-                unfiltered_result: Final = (
-                    await litellm.asearch(
-                        query=query_arg, search_provider=search_provider, **named_params, **search_kwargs
+
+            from litellm.search._context import search_router
+
+            # Bind the Router for the call: a search_provider naming one of its
+            # model groups resolves to a model-backed search, the same way it
+            # does when the Search API is called directly.
+            router_token: Final = search_router.set(llm_router)
+            try:
+                with billed_separately():
+                    unfiltered_result: Final = (
+                        await litellm.asearch(
+                            query=query_arg, search_provider=search_provider, **named_params, **search_kwargs
+                        )
+                        if search_metadata is None
+                        else await litellm.asearch(
+                            query=query_arg,
+                            search_provider=search_provider,
+                            litellm_metadata=search_metadata,
+                            **named_params,
+                            **search_kwargs,
+                        )
                     )
-                    if search_metadata is None
-                    else await litellm.asearch(
-                        query=query_arg,
-                        search_provider=search_provider,
-                        litellm_metadata=search_metadata,
-                        **named_params,
-                        **search_kwargs,
-                    )
-                )
+            finally:
+                search_router.reset(router_token)
             result: Final = (
                 unfiltered_result
                 if domains is None
