@@ -537,6 +537,103 @@ async def test_execute_search_without_proxy_auth_context_stays_sdk_only(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_execute_search_binds_router_for_the_call(monkeypatch):
+    """The intercepted search runs with the Router bound, so a search_provider naming
+    a model group resolves, and the parent correlation keeps it on the originating
+    request's trace and session.
+    """
+    import litellm
+    from litellm.proxy import proxy_server
+    from litellm.search._context import search_router
+
+    logger = WebSearchInterceptionLogger(
+        enabled_providers=["bedrock"],
+        search_tool_name="model-search",
+    )
+    router = MagicMock()
+    router.settings.return_value = RouterSettings(
+        search_tools=[
+            {
+                "search_tool_name": "model-search",
+                "litellm_params": {"search_provider": "claude-opus-5-search"},
+            }
+        ]
+    )
+    seen = {}
+
+    async def _fake_asearch(**kwargs):
+        seen["router"] = search_router.get()
+        seen["kwargs"] = kwargs
+        return SearchResponse(object="search", results=[])
+
+    monkeypatch.setattr(proxy_server, "llm_router", router)
+    monkeypatch.setattr(litellm, "asearch", _fake_asearch)
+
+    await logger._execute_search(
+        "what is litellm",
+        kwargs={"litellm_metadata": {"trace_id": "trace-1", "session_id": "sess-1"}},
+    )
+
+    assert seen["router"] is router
+    assert search_router.get() is None
+    assert seen["kwargs"]["search_provider"] == "claude-opus-5-search"
+    assert seen["kwargs"]["litellm_trace_id"] == "trace-1"
+    assert seen["kwargs"]["litellm_session_id"] == "sess-1"
+
+
+@pytest.mark.asyncio
+async def test_execute_search_does_not_route_model_search_by_originating_deployment_tags(monkeypatch):
+    from litellm import Router
+    from litellm.proxy import proxy_server
+    from litellm.search.model_adapter import handler as model_search_handler
+
+    router = Router(
+        model_list=[
+            {
+                "model_name": "claude-opus-5",
+                "litellm_params": {"model": "openai/claude-opus-5", "api_key": "fake", "tags": ["default"]},
+                "model_info": {"id": "copilot-claude-opus-5"},
+            },
+            {
+                "model_name": "gpt-5.6-luna",
+                "litellm_params": {"model": "openai/gpt-5.6-luna", "api_key": "fake"},
+                "model_info": {"id": "copilot-gpt-5.6-luna"},
+            },
+        ],
+        search_tools=[
+            {
+                "search_tool_name": "gpt-5.6-luna",
+                "litellm_params": {"search_provider": "gpt-5.6-luna"},
+            }
+        ],
+        enable_tag_filtering=True,
+    )
+    seen = {}
+
+    async def _fake_call_selected_search_model(**kwargs):
+        seen["model"] = kwargs["model"]
+        seen["tags"] = kwargs["litellm_metadata"].get("tags")
+        return SearchResponse(object="search", results=[])
+
+    monkeypatch.setattr(proxy_server, "llm_router", router)
+    monkeypatch.setattr(model_search_handler, "_call_selected_search_model", _fake_call_selected_search_model)
+
+    _, result = await WebSearchInterceptionLogger(search_tool_name="gpt-5.6-luna")._execute_search(
+        "what is litellm",
+        kwargs={
+            "litellm_metadata": {
+                "tags": ["default"],
+                "model_info": {"id": "copilot-claude-opus-5"},
+            }
+        },
+    )
+
+    assert result is not None
+    assert result.results == []
+    assert seen == {"model": "openai/gpt-5.6-luna", "tags": None}
+
+
+@pytest.mark.asyncio
 async def test_execute_search_enforces_key_search_tool_permission(monkeypatch):
     import litellm
     from litellm.proxy import proxy_server
