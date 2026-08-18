@@ -197,7 +197,7 @@ async def test_default_branch_does_not_detect_responses_output():
 async def test_build_responses_plan_produces_responses_input():
     """async_build_responses_agentic_loop_plan builds a Responses-format follow-up:
     the user input followed by function_call + function_call_output items, with
-    the web search tool preserved and tool_choice stripped.
+    the web search tool preserved and the forced tool_choice released to auto.
     """
     logger = WebSearchInterceptionLogger(enabled_providers=[LlmProviders.OPENAI])
 
@@ -414,6 +414,7 @@ async def test_deployment_hook_converts_native_responses_web_search_tool():
             "model": "gpt-4o",
             "custom_llm_provider": "openai",
             "tools": [{"type": "web_search"}],
+            "tool_choice": {"type": "tool", "name": "web_search"},
         },
         call_type=CallTypes.aresponses,
     )
@@ -426,6 +427,39 @@ async def test_deployment_hook_converts_native_responses_web_search_tool():
     assert tool["name"] == "litellm_web_search"
     assert "function" not in tool
     assert tool["parameters"]["required"] == ["query"]
+    assert result["tool_choice"] == {"type": "tool", "name": "litellm_web_search"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_choice_type",
+    [
+        "web_search",
+        "web_search_2025_08_26",
+        "web_search_preview",
+        "web_search_preview_2025_03_11",
+    ],
+)
+async def test_deployment_hook_repoints_a_forced_responses_web_search_choice(
+    tool_choice_type,
+):
+    """A Responses choice forcing the hosted web search tool follows the tool to
+    litellm_web_search; left as is, it would force a tool no longer in the request.
+    """
+    logger = WebSearchInterceptionLogger(enabled_providers=[LlmProviders.OPENAI])
+
+    result = await logger.async_pre_call_deployment_hook(
+        kwargs={
+            "model": "gpt-4o",
+            "custom_llm_provider": "openai",
+            "tools": [{"type": "web_search"}],
+            "tool_choice": {"type": tool_choice_type},
+        },
+        call_type=CallTypes.aresponses,
+    )
+
+    assert result is not None
+    assert result["tool_choice"] == {"type": "function", "name": "litellm_web_search"}
 
 
 @pytest.mark.asyncio

@@ -6903,6 +6903,8 @@ class BaseLLMHTTPHandler:
             raise ValueError("Agentic loop plan missing patched responses input")
 
         optional_params = dict(response_api_optional_request_params)
+        if "tool_choice" not in patch.optional_params and optional_params.get("tool_choice") not in (None, "auto"):
+            optional_params["tool_choice"] = "auto"
         optional_params.update(patch.optional_params)
         if patch.tools is not None:
             optional_params["tools"] = patch.tools
@@ -6912,7 +6914,7 @@ class BaseLLMHTTPHandler:
             if k != "stream" and k != "_code_interpreter_interception_converted_stream"
         }
 
-        internal_keys: Final = {"litellm_logging_obj"}
+        internal_keys: Final = {"litellm_logging_obj", "tool_choice"}
         kwargs_for_followup: Final = build_agentic_followup_kwargs(
             request_kwargs=MappingProxyType(
                 {
