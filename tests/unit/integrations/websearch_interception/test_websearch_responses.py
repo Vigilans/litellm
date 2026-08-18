@@ -751,7 +751,8 @@ async def test_responses_plan_replays_output_and_cites_sources():
     )
     result = await logger.async_post_agentic_loop_response_hook(response=final, plan=plan, kwargs={})
 
-    block = result.output[0]["content"][0]
+    message_item = next(item for item in result.output if item["type"] == "message")
+    block = message_item["content"][0]
     assert block["text"] == "Final answer. [Example](https://example.com/source)"
     assert [annotation.model_dump() for annotation in block["annotations"]] == [
         {
@@ -762,3 +763,51 @@ async def test_responses_plan_replays_output_and_cites_sources():
             "end_index": 51,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_responses_post_hook_adds_web_search_call_item():
+    """Each executed search becomes a web_search_call output item on the answer."""
+    logger = WebSearchInterceptionLogger(enabled_providers=[LlmProviders.OPENAI])
+
+    with patch.object(
+        logger,
+        "_execute_search",
+        new=AsyncMock(return_value=("OpenAI shipped a new model", None)),
+    ):
+        plan = await logger.async_build_responses_agentic_loop_plan(
+            tools={
+                "tool_calls": [
+                    {
+                        "id": "fc_1",
+                        "call_id": "fc_1",
+                        "type": "function_call",
+                        "name": "litellm_web_search",
+                        "arguments": '{"query": "latest ai news"}',
+                        "input": {"query": "latest ai news"},
+                    }
+                ],
+                "response_format": "responses",
+            },
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "What's the latest AI news?"}],
+            response=SimpleNamespace(output=[]),
+            optional_params={"tools": [{"type": "function", "name": "litellm_web_search"}]},
+            logging_obj=MagicMock(),
+            stream=False,
+            kwargs={
+                "custom_llm_provider": "openai",
+                "_agentic_loop_api_surface": RESPONSES_AGENTIC_SURFACE,
+            },
+        )
+
+    final = SimpleNamespace(output=[{"type": "message", "role": "assistant", "content": []}])
+    result = await logger.async_post_agentic_loop_response_hook(response=final, plan=plan, kwargs={})
+
+    assert [item["type"] for item in result.output] == ["web_search_call", "message"]
+    assert result.output[0] == {
+        "type": "web_search_call",
+        "id": "fc_1",
+        "status": "completed",
+        "action": {"type": "search", "query": "latest ai news"},
+    }

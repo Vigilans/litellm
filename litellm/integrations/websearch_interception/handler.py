@@ -137,6 +137,11 @@ WEBSEARCH_DOMAIN_FILTER_KEY: Final = "_litellm_websearch_domain_filter"
 # Key on ``AgenticLoopPlan.metadata`` carrying the structured search results
 # whose sources are appended to the final Responses answer as URL citations.
 WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY: Final = "websearch_responses_citations"
+
+# Key on ``AgenticLoopPlan.metadata`` carrying the ``web_search_call`` output
+# items that stand for the searches executed during the loop.
+WEBSEARCH_RESPONSES_SEARCH_ITEMS_METADATA_KEY: Final = "websearch_responses_search_items"
+
 _RESPONSE_CONTENT_FIELD: Final = "content"
 
 _OPTIONAL_PARAMS: Final = TypeAdapter(Mapping[str, object])
@@ -152,6 +157,7 @@ _ResponseT = TypeVar("_ResponseT")
 class _PlanMetadataView(TypedDict):
     websearch_native_blocks: Sequence[Mapping[str, object]] | None
     websearch_responses_citations: Sequence[SearchResponse] | None
+    websearch_responses_search_items: Sequence[Mapping[str, object]] | None
 
 
 class _AgenticLoopParamsView(TypedDict):
@@ -1549,15 +1555,20 @@ class WebSearchInterceptionLogger(CustomLogger):
         the request carried a native ``web_search_*`` tool — see
         ``WebSearchTransformation.build_web_search_tool_result_block`` for the
         block shape. Responses clients get Markdown source markers plus
-        ``url_citation`` annotations appended to the final ``output_text``.
+        ``url_citation`` annotations appended to the final ``output_text``, and a
+        ``web_search_call`` output item per executed search.
         """
         metadata_view: Final[_PlanMetadataView] = {
             "websearch_native_blocks": plan.metadata.get(WEBSEARCH_NATIVE_BLOCKS_METADATA_KEY),
             "websearch_responses_citations": plan.metadata.get(WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY),
+            "websearch_responses_search_items": plan.metadata.get(WEBSEARCH_RESPONSES_SEARCH_ITEMS_METADATA_KEY),
         }
         citations: Final = metadata_view["websearch_responses_citations"]
         if citations:
             response = self._add_responses_citations(response, citations)
+        search_items: Final = metadata_view["websearch_responses_search_items"]
+        if search_items:
+            response = self._add_responses_search_items(response, search_items)
         native_blocks: Final = metadata_view["websearch_native_blocks"]
         if not native_blocks:
             return response
@@ -1689,6 +1700,53 @@ class WebSearchInterceptionLogger(CustomLogger):
                 return response
         return response
 
+    @staticmethod
+    def _build_responses_search_output_items(tool_calls: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+        """One ``web_search_call`` output item per search the loop executed."""
+        return [
+            {
+                "type": "web_search_call",
+                "id": tool_call.get("call_id") or tool_call.get("id") or f"ws_{uuid.uuid4().hex}",
+                "status": "completed",
+                "action": {
+                    "type": "search",
+                    "query": WebSearchInterceptionLogger._tool_call_query(tool_call),
+                },
+            }
+            for tool_call in tool_calls
+        ]
+
+    @staticmethod
+    def _add_responses_search_items(
+        response: object,
+        search_items: Sequence[Mapping[str, object]],
+    ) -> object:
+        """
+        Prepend the ``web_search_call`` items to the answer output.
+
+        The searches ran inside the loop, so nothing in the provider response
+        records them. Placing them in ``output`` is what a hosted web search
+        looks like on this API: clients list the searches, and the synthetic
+        stream turns each item into its own lifecycle events.
+        """
+        if isinstance(response, dict):
+            existing_output: Final = response.get("output") or []
+            response["output"] = list(search_items) + list(existing_output)
+            return response
+        output: Final = getattr(response, "output", None)
+        if not isinstance(output, list):
+            return response
+        try:
+            response.output = list(search_items) + output
+        except (AttributeError, TypeError):
+            # Object refused write — leave the response untouched rather than
+            # crash the request.
+            verbose_logger.debug(
+                "WebSearchInterception: could not add search items to response of type %s",
+                type(response).__name__,
+            )
+        return response
+
     async def async_run_chat_completion_agentic_loop(
         self,
         tools: dict,
@@ -1777,6 +1835,7 @@ class WebSearchInterceptionLogger(CustomLogger):
             "tool_type": "websearch",
             "response_format": "responses",
         }
+        metadata[WEBSEARCH_RESPONSES_SEARCH_ITEMS_METADATA_KEY] = self._build_responses_search_output_items(tool_calls)
         citation_sources: Final = [result for result in structured_results if result is not None]
         if citation_sources:
             metadata[WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY] = citation_sources
