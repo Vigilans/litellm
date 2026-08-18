@@ -2503,6 +2503,10 @@ def opening_item_payload(payload: Mapping[str, object]) -> Mapping[str, object]:
             return {**payload, "input": ""}
         case "reasoning":
             return {**payload, "summary": []}
+        case "web_search_call":
+            # The stream replays the search from its start: the item is added in
+            # progress and reaches completed through its own lifecycle events.
+            return {**payload, "status": "in_progress"}
         case _:
             return payload
 
@@ -2616,6 +2620,28 @@ def build_synthetic_response_events(
                     }
                 )
             )
+        elif item_type == "web_search_call":
+            for event_class, event_type in (
+                (
+                    openai_types.WebSearchCallInProgressEvent,
+                    openai_types.ResponsesAPIStreamEvents.WEB_SEARCH_CALL_IN_PROGRESS,
+                ),
+                (
+                    openai_types.WebSearchCallSearchingEvent,
+                    openai_types.ResponsesAPIStreamEvents.WEB_SEARCH_CALL_SEARCHING,
+                ),
+                (
+                    openai_types.WebSearchCallCompletedEvent,
+                    openai_types.ResponsesAPIStreamEvents.WEB_SEARCH_CALL_COMPLETED,
+                ),
+            ):
+                events.append(
+                    event_class(
+                        type=event_type,
+                        item_id=item_id,
+                        output_index=output_index,
+                    )
+                )
         elif item_type == "reasoning":
             summaries: Sequence[object] = _json_array_or_empty(output_item_payload.get("summary"))
             for summary_index, summary in enumerate(summaries):
