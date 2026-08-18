@@ -1848,7 +1848,7 @@ async def test_responses_last_call_at_the_cap_does_not_force_a_client_tool(
     last_call: Final = json.loads(responses_route.calls.last.request.content)
     assert offered_tool_names(last_call) == ["delete_records"]
     assert last_call["tool_choice"] == "auto"
-    assert response.output_text == WORLD_CUP_ANSWER
+    assert response.output_text == f"{WORLD_CUP_ANSWER} [AI news](https://example.com/ai-news)"
 
 
 @pytest.mark.asyncio

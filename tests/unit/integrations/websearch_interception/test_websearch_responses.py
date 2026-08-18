@@ -21,6 +21,7 @@ from litellm.integrations.websearch_interception.handler import (
     WebSearchInterceptionLogger,
 )
 from litellm.integrations.websearch_interception.tools import get_litellm_web_search_tool_responses
+from litellm.llms.base_llm.search.transformation import SearchResponse, SearchResult
 from litellm.types.integrations.custom_logger import (
     RESPONSES_AGENTIC_SURFACE,
 )
@@ -542,7 +543,7 @@ async def test_responses_turn_stops_at_the_deployment_cap_with_the_model_answer(
     )
 
     bodies = request_bodies(openai_responses_model)
-    assert _output_text(response) == [FINAL_ANSWER]
+    assert _output_text(response) == [f"{FINAL_ANSWER} [AI news](https://example.com/ai-news)"]
     assert [offered_tool_names(body) for body in bodies] == [
         *[["litellm_web_search", "get_weather"]] * (searches + 1),
         ["get_weather"],
@@ -569,7 +570,7 @@ async def test_responses_last_follow_up_blocks_tool_calls_when_search_was_the_on
     )
 
     last_request = request_bodies(openai_responses_model)[-1]
-    assert _output_text(response) == [FINAL_ANSWER]
+    assert _output_text(response) == [f"{FINAL_ANSWER} [AI news](https://example.com/ai-news)"]
     assert "tools" not in last_request
     assert last_request["tool_choice"] == "none"
 
@@ -612,7 +613,7 @@ async def test_responses_last_follow_up_keeps_the_allowed_tools_limit(
     )
 
     last_request = request_bodies(openai_responses_model)[-1]
-    assert _output_text(response) == [FINAL_ANSWER]
+    assert _output_text(response) == [f"{FINAL_ANSWER} [AI news](https://example.com/ai-news)"]
     assert offered_tool_names(last_request) == last_call_tools
     assert last_request["tool_choice"] == last_call_tool_choice
 
@@ -637,4 +638,93 @@ async def test_streamed_responses_turn_echoes_the_allowed_tools_choice_the_provi
     last_request: Final = request_bodies(openai_responses_model)[-1]
     assert [json.loads(event.model_dump_json())["response"]["tool_choice"] for event in completed] == [
         last_request["tool_choice"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_responses_plan_replays_output_and_cites_sources():
+    """The rerun replays the model's own output items, reasoning included, and
+    the final answer carries each search source as a Markdown marker plus a
+    matching url_citation annotation.
+    """
+    logger = WebSearchInterceptionLogger(enabled_providers=[LlmProviders.OPENAI])
+
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": []}
+    function_call = {
+        "type": "function_call",
+        "call_id": "fc_1",
+        "name": "litellm_web_search",
+        "arguments": '{"query": "latest ai news"}',
+    }
+    search_response = SearchResponse(
+        object="search",
+        results=[
+            SearchResult(
+                title="Example",
+                url="https://example.com/source",
+                snippet="Evidence",
+            )
+        ],
+    )
+
+    with patch.object(
+        logger,
+        "_execute_search",
+        new=AsyncMock(return_value=("Title: Example", search_response)),
+    ):
+        plan = await logger.async_build_responses_agentic_loop_plan(
+            tools={
+                "tool_calls": [
+                    {
+                        "id": "fc_1",
+                        "call_id": "fc_1",
+                        "type": "function_call",
+                        "name": "litellm_web_search",
+                        "arguments": '{"query": "latest ai news"}',
+                        "input": {"query": "latest ai news"},
+                    }
+                ],
+                "response_format": "responses",
+            },
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "What's the latest AI news?"}],
+            response=SimpleNamespace(output=[reasoning, function_call]),
+            optional_params={"tools": [{"type": "function", "name": "litellm_web_search"}]},
+            logging_obj=MagicMock(),
+            stream=False,
+            kwargs={
+                "custom_llm_provider": "openai",
+                "_agentic_loop_api_surface": RESPONSES_AGENTIC_SURFACE,
+            },
+        )
+
+    assert plan.request_patch is not None
+    assert plan.request_patch.messages == [
+        {"role": "user", "content": "What's the latest AI news?"},
+        reasoning,
+        function_call,
+        {"type": "function_call_output", "call_id": "fc_1", "output": "Title: Example"},
+    ]
+
+    final = SimpleNamespace(
+        output=[
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Final answer.", "annotations": []}],
+            }
+        ]
+    )
+    result = await logger.async_post_agentic_loop_response_hook(response=final, plan=plan, kwargs={})
+
+    block = result.output[0]["content"][0]
+    assert block["text"] == "Final answer. [Example](https://example.com/source)"
+    assert [annotation.model_dump() for annotation in block["annotations"]] == [
+        {
+            "type": "url_citation",
+            "url": "https://example.com/source",
+            "title": "Example",
+            "start_index": 13,
+            "end_index": 51,
+        }
     ]

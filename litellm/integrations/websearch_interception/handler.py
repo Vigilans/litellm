@@ -16,6 +16,7 @@ from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, TypedDict, TypeVar, cast
 
+from openai.types.responses.response_output_text import AnnotationURLCitation
 from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Never, ReadOnly
 
@@ -87,6 +88,7 @@ from litellm.types.integrations.websearch_interception import (
     RichWebSearchInput,
     SearchFailed,
     SearchOutcome,
+    SearchSucceeded,
     WebSearchDomainFilter,
     WebSearchInterceptionConfig,
 )
@@ -132,6 +134,9 @@ WEBSEARCH_NATIVE_BLOCKS_METADATA_KEY: Final = "websearch_native_blocks"
 
 WEBSEARCH_DOMAIN_FILTER_KEY: Final = "_litellm_websearch_domain_filter"
 
+# Key on ``AgenticLoopPlan.metadata`` carrying the structured search results
+# whose sources are appended to the final Responses answer as URL citations.
+WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY: Final = "websearch_responses_citations"
 _RESPONSE_CONTENT_FIELD: Final = "content"
 
 _OPTIONAL_PARAMS: Final = TypeAdapter(Mapping[str, object])
@@ -146,6 +151,7 @@ _ResponseT = TypeVar("_ResponseT")
 
 class _PlanMetadataView(TypedDict):
     websearch_native_blocks: Sequence[Mapping[str, object]] | None
+    websearch_responses_citations: Sequence[SearchResponse] | None
 
 
 class _AgenticLoopParamsView(TypedDict):
@@ -1504,18 +1510,22 @@ class WebSearchInterceptionLogger(CustomLogger):
         kwargs: Mapping[str, object],
     ) -> object:
         """
-        Inject Anthropic-native ``web_search_tool_result`` blocks into the
-        final response when the originating client used a native
-        ``web_search_*`` tool.
+        Attach the search evidence in the shape the originating client renders.
 
-        See ``WebSearchTransformation.build_web_search_tool_result_block`` for
-        the block shape. The blocks are prepended to ``response.content`` so
-        Anthropic-native clients (Claude Desktop, the Anthropic SDK) can
-        render citations / sources alongside the model's textual reply.
+        Anthropic-native clients (Claude Desktop, the Anthropic SDK) get
+        ``web_search_tool_result`` blocks prepended to ``response.content`` when
+        the request carried a native ``web_search_*`` tool — see
+        ``WebSearchTransformation.build_web_search_tool_result_block`` for the
+        block shape. Responses clients get Markdown source markers plus
+        ``url_citation`` annotations appended to the final ``output_text``.
         """
         metadata_view: Final[_PlanMetadataView] = {
-            "websearch_native_blocks": plan.metadata.get(WEBSEARCH_NATIVE_BLOCKS_METADATA_KEY)
+            "websearch_native_blocks": plan.metadata.get(WEBSEARCH_NATIVE_BLOCKS_METADATA_KEY),
+            "websearch_responses_citations": plan.metadata.get(WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY),
         }
+        citations: Final = metadata_view["websearch_responses_citations"]
+        if citations:
+            response = self._add_responses_citations(response, citations)
         native_blocks: Final = metadata_view["websearch_native_blocks"]
         if not native_blocks:
             return response
@@ -1581,6 +1591,70 @@ class WebSearchInterceptionLogger(CustomLogger):
                 "WebSearchInterception: could not inject native blocks into response of type %s",
                 type(response).__name__,
             )
+        return response
+
+    @staticmethod
+    def _add_responses_citations(
+        response: object,
+        search_results: Sequence[SearchResponse],
+    ) -> object:
+        """
+        Append the search sources to the final ``output_text`` block.
+
+        Each source is added both as a Markdown marker in the text and as a
+        ``url_citation`` annotation covering that marker, which is the pair
+        Responses clients need to render a source list.
+        """
+        sources: Final = [result for search in search_results for result in search.results]
+        if not sources:
+            return response
+        output: Final = response.get("output") if isinstance(response, dict) else getattr(response, "output", None)
+        if not isinstance(output, list):
+            return response
+        for item in reversed(output):
+            item_type = item.get("type") if isinstance(item, dict) else getattr(item, "type", None)
+            if item_type != "message":
+                continue
+            content = item.get("content") if isinstance(item, dict) else getattr(item, "content", None)
+            for block in content or []:
+                block_type = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+                if block_type != "output_text":
+                    continue
+                text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
+                annotations = list(
+                    (block.get("annotations") if isinstance(block, dict) else getattr(block, "annotations", None)) or []
+                )
+                seen_urls: Final[set[str]] = {
+                    url
+                    for ann in annotations
+                    if isinstance(
+                        (url := ann.get("url") if isinstance(ann, dict) else getattr(ann, "url", None)),
+                        str,
+                    )
+                    and url
+                }
+                for source in sources:
+                    if not source.url or source.url in seen_urls or source.url in text:
+                        continue
+                    seen_urls.add(source.url)
+                    start = len(text)
+                    text += f" [{source.title}]({source.url})"
+                    annotations.append(
+                        AnnotationURLCitation(
+                            type="url_citation",
+                            url=source.url,
+                            title=source.title,
+                            start_index=start,
+                            end_index=len(text),
+                        )
+                    )
+                if isinstance(block, dict):
+                    block["text"] = text
+                    block["annotations"] = annotations
+                else:
+                    block.text = text
+                    block.annotations = annotations
+                return response
         return response
 
     async def async_run_chat_completion_agentic_loop(
@@ -1658,18 +1732,26 @@ class WebSearchInterceptionLogger(CustomLogger):
         kwargs: Mapping[str, object],
     ) -> AgenticLoopPlan:
         tool_calls: Final = tools["tool_calls"]
-        request_patch: Final = await self._build_responses_request_patch(
+        request_patch, structured_results = await self._build_responses_request_patch(
             model=model,
             messages=messages,
             tool_calls=tool_calls,
+            response=response,
             optional_params=optional_params,
             kwargs=kwargs,
             logging_obj=logging_obj,
         )
+        metadata: Final[dict[str, object]] = {
+            "tool_type": "websearch",
+            "response_format": "responses",
+        }
+        citation_sources: Final = [result for result in structured_results if result is not None]
+        if citation_sources:
+            metadata[WEBSEARCH_RESPONSES_CITATIONS_METADATA_KEY] = citation_sources
         return AgenticLoopPlan(
             run_agentic_loop=True,
             request_patch=request_patch,
-            metadata={"tool_type": "websearch", "response_format": "responses"},
+            metadata=metadata,
         )
 
     async def _build_responses_request_patch(
@@ -1677,10 +1759,11 @@ class WebSearchInterceptionLogger(CustomLogger):
         model: str,
         messages: str | list[dict],
         tool_calls: list[dict[str, object]],
+        response: object,
         optional_params: Mapping[str, object],
         kwargs: Mapping[str, object],
         logging_obj: "LiteLLMLoggingObj | None",
-    ) -> AgenticLoopRequestPatch:
+    ) -> tuple[AgenticLoopRequestPatch, list[SearchResponse | None]]:
         """Execute litellm.asearch() and build a Responses API rerun patch."""
         call_kwargs: Final = _STR_KEYED_MAPPING.validate_python(kwargs)
         capped: Final = self._is_capped_call(
@@ -1688,26 +1771,34 @@ class WebSearchInterceptionLogger(CustomLogger):
         )
         search_outcomes: Final = await self._search_outcomes(tool_calls, kwargs, capped)
         search_texts: Final = [WebSearchTransformation.search_outcome_text(outcome) for outcome in search_outcomes]
-
-        followup_items: Final = [
-            item
-            for tool_call, search_text in zip(tool_calls, search_texts)
-            for item in (
-                {
-                    "type": "function_call",
-                    "call_id": tool_call.get("call_id"),
-                    "name": LITELLM_WEB_SEARCH_TOOL_NAME,
-                    "arguments": tool_call.get("arguments", ""),
-                },
-                {
-                    "type": "function_call_output",
-                    "call_id": tool_call.get("call_id"),
-                    "output": search_text,
-                },
-            )
+        structured_results: Final = [
+            outcome.response if isinstance(outcome, SearchSucceeded) else None for outcome in search_outcomes
         ]
 
-        input_list: Final = self._normalize_responses_input(messages) + followup_items
+        # Replay the model's own output items rather than a rebuilt call, so a
+        # reasoning item stays attached to the call it produced. Providers that
+        # validate that pairing (OpenAI Responses) reject a rerun whose input
+        # carries the function_call without it.
+        prior_items: Final = self._responses_output_items(response)
+        call_items: Final = prior_items or [
+            {
+                "type": "function_call",
+                "call_id": tool_call.get("call_id"),
+                "name": LITELLM_WEB_SEARCH_TOOL_NAME,
+                "arguments": tool_call.get("arguments", ""),
+            }
+            for tool_call in tool_calls
+        ]
+        result_items: Final = [
+            {
+                "type": "function_call_output",
+                "call_id": tool_call.get("call_id"),
+                "output": search_text,
+            }
+            for tool_call, search_text in zip(tool_calls, search_texts)
+        ]
+
+        input_list: Final = self._normalize_responses_input(messages) + call_items + result_items
 
         tools_param: Final = optional_params.get("tools")
         optional_params_clean: Final = {
@@ -1743,21 +1834,24 @@ class WebSearchInterceptionLogger(CustomLogger):
             len(search_texts),
         )
 
-        return AgenticLoopRequestPatch(
-            model=full_model_name,
-            messages=input_list,
-            tools=tools_param if isinstance(tools_param, list) and not capped else None,
-            optional_params=(
-                {
-                    **optional_params_clean,
-                    **self._final_followup_tool_params(
-                        tools_param, optional_params.get("tool_choice"), is_web_search_tool_responses, "none", "auto"
-                    ),
-                }
-                if capped
-                else optional_params_clean
+        return (
+            AgenticLoopRequestPatch(
+                model=full_model_name,
+                messages=input_list,
+                tools=tools_param if isinstance(tools_param, list) and not capped else None,
+                optional_params=(
+                    {
+                        **optional_params_clean,
+                        **self._final_followup_tool_params(
+                            tools_param, optional_params.get("tool_choice"), is_web_search_tool_responses, "none", "auto"
+                        ),
+                    }
+                    if capped
+                    else optional_params_clean
+                ),
+                kwargs=kwargs_for_followup,
             ),
-            kwargs=kwargs_for_followup,
+            structured_results,
         )
 
     @staticmethod
@@ -1767,6 +1861,20 @@ class WebSearchInterceptionLogger(CustomLogger):
         if isinstance(messages, list):
             return list(messages)
         return []
+
+    @staticmethod
+    def _responses_output_items(response: object) -> list[dict]:
+        """Dump a Responses response's ``output`` items to plain dicts."""
+        output: Final = response.get("output") if isinstance(response, dict) else getattr(response, "output", None)
+        if not isinstance(output, list):
+            return []
+        items: Final[list[dict]] = []
+        for item in output:
+            if isinstance(item, dict):
+                items.append(item)
+            elif hasattr(item, "model_dump"):
+                items.append(cast(dict, item.model_dump(exclude_none=True)))
+        return items
 
     @staticmethod
     def _resolve_max_tokens(
