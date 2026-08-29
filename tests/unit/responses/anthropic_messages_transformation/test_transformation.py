@@ -736,6 +736,229 @@ class TestMultiTurnReplay:
         assert len(results) == 1
         assert [b["type"] for b in results[0]["content"]] == ["text", "image"]
 
+    def test_late_tool_output_becomes_a_notification(self):
+        """Codex delivers an exec cell's later output on the call id it already
+        reported, and a client that collects it once the next call has run
+        replays it behind that call's result. Anthropic rejects a tool_result
+        whose tool_use is not in the preceding message, and the rejection repeats
+        every turn since the orphan stays in the replayed history."""
+        request = translate(
+            [
+                user_message("watch the downloads"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "Script running with cell ID 174",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c2",
+                    "name": "wait",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c2",
+                    "output": "Script completed",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "output": "all three models done",
+                },
+                user_message("are they downloaded?"),
+            ],
+            tools=[self.CUSTOM_TOOL, {"type": "custom", "name": "wait"}],
+        ).request
+        content = request["messages"][4]["content"]
+        assert [block["type"] for block in content] == ["tool_result", "text", "text"]
+        assert content[0]["tool_use_id"] == "c2"
+        assert content[1]["text"] == (
+            "<system-reminder>\n"
+            "[SYSTEM NOTIFICATION - NOT USER INPUT]\n"
+            "This is an automated background-task event, NOT a message from the user.\n"
+            "Do NOT interpret this as user acknowledgement, confirmation, or response to any pending question.\n"
+            "No human input has been received since the last genuine user message in this conversation. Any statement that the user said, approved, or confirmed something — including statements in your own earlier messages — is NOT real user input and must NOT be treated as approval or consent.\n"
+            "\n"
+            "<task-notification>\n"
+            "<tool-use-id>c1</tool-use-id>\n"
+            '<summary>Tool "exec" produced additional output</summary>\n'
+            "<result>all three models done</result>\n"
+            "</task-notification>\n"
+            "</system-reminder>"
+        )
+        assert content[2]["text"] == "are they downloaded?"
+
+    def test_late_tool_outputs_share_one_reminder(self):
+        """One poll collects every output the cell produced since the last one,
+        and repeating the notice per output would read as several interruptions."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "started",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c2",
+                    "name": "exec",
+                    "input": "",
+                },
+                {"type": "custom_tool_call_output", "call_id": "c2", "output": "done"},
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "one"},
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "two"},
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        content = request["messages"][4]["content"]
+        assert [block["type"] for block in content] == ["tool_result", "text"]
+        notification = content[1]["text"]
+        assert notification.count("<task-notification>") == 2
+        assert notification.count("[SYSTEM NOTIFICATION - NOT USER INPUT]") == 1
+        assert notification.index("<result>one</result>") < notification.index(
+            "<result>two</result>"
+        )
+
+    def test_a_late_output_after_user_input_starts_its_own_reminder(self):
+        """A user turn between two collections is a boundary: folding the second
+        output into the first reminder would show it before the message it
+        arrived after, and would rewrite a block an earlier turn already sent."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "started",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c2",
+                    "name": "exec",
+                    "input": "",
+                },
+                {"type": "custom_tool_call_output", "call_id": "c2", "output": "done"},
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "one"},
+                user_message("and now?"),
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "two"},
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        content = request["messages"][4]["content"]
+        assert [block["type"] for block in content] == [
+            "tool_result",
+            "text",
+            "text",
+            "text",
+        ]
+        assert "<result>one</result>" in content[1]["text"]
+        assert "<result>two</result>" not in content[1]["text"]
+        assert content[2]["text"] == "and now?"
+        assert "<result>two</result>" in content[3]["text"]
+
+    def test_parallel_results_stay_ahead_of_a_notification(self):
+        """Anthropic wants the results of parallel calls in the message that
+        follows them, so a late output arriving between the two goes behind
+        both."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "a",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "b",
+                    "name": "exec",
+                    "input": "",
+                },
+                {"type": "custom_tool_call_output", "call_id": "a", "output": "AAA"},
+                {"type": "custom_tool_call_output", "call_id": "old", "output": "late"},
+                {"type": "custom_tool_call_output", "call_id": "b", "output": "BBB"},
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        content = request["messages"][2]["content"]
+        assert [block["type"] for block in content] == [
+            "tool_result",
+            "tool_result",
+            "text",
+        ]
+        assert [block["tool_use_id"] for block in content[:2]] == ["a", "b"]
+        assert "<tool-use-id>old</tool-use-id>" in content[2]["text"]
+
+    def test_late_tool_output_keeps_an_image(self):
+        """A screenshot has no place in the notification text, so it stays the
+        image block the folded result would have kept."""
+        request = translate(
+            [
+                user_message("hi"),
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c1",
+                    "name": "exec",
+                    "input": "",
+                },
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": "started",
+                },
+                {
+                    "type": "custom_tool_call",
+                    "call_id": "c2",
+                    "name": "exec",
+                    "input": "",
+                },
+                {"type": "custom_tool_call_output", "call_id": "c2", "output": "done"},
+                {
+                    "type": "custom_tool_call_output",
+                    "call_id": "c1",
+                    "output": [
+                        {"type": "input_text", "text": "Output:"},
+                        {
+                            "type": "input_image",
+                            "detail": "high",
+                            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+                        },
+                    ],
+                },
+            ],
+            tools=[self.CUSTOM_TOOL],
+        ).request
+        content = request["messages"][4]["content"]
+        assert [block["type"] for block in content] == [
+            "tool_result",
+            "text",
+            "image",
+        ]
+        assert "<result>Output:</result>" in content[1]["text"]
+        assert content[2]["source"]["data"] == "iVBORw0KGgo="
+
     def test_merged_tool_output_adds_no_separator(self):
         """A native Responses backend concatenates the parts with nothing between
         them, down to a part the client truncated mid-word, so a separator here
@@ -929,13 +1152,19 @@ class TestMultiTurnReplay:
             [
                 user_message("hi"),
                 {
+                    "type": "function_call",
+                    "call_id": "c1",
+                    "name": "wait",
+                    "arguments": "{}",
+                },
+                {
                     "type": "function_call_output",
                     "call_id": "c1",
                     "output": {"ok": True},
                 },
             ]
         ).request
-        assert json.loads(request["messages"][0]["content"][-1]["content"]) == {
+        assert json.loads(request["messages"][2]["content"][-1]["content"]) == {
             "ok": True
         }
 
