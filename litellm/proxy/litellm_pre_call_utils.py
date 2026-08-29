@@ -291,6 +291,11 @@ _BEDROCK_SESSION_ID_METADATA_KEYS: Final = ("sessionId", "threadId", "conversati
 # (covers UUIDs and most common session-id formats).
 _SESSION_ID_VALUE_RE: Final = re.compile(r"^[a-zA-Z0-9_\-]{8,}$")
 
+# Upper bound on a forwarded client User-Agent. Long enough for the agentic CLIs
+# this exists for (Claude Code's is ~35 chars), short enough that a client cannot
+# push arbitrary bulk into every upstream request header.
+_MAX_FORWARDED_USER_AGENT_LENGTH: Final = 256
+
 _SHA256_HEX_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 
 SCHEDULER_PRIORITY_HEADER: Final = "x-litellm-priority"
@@ -3837,6 +3842,9 @@ async def add_litellm_data_to_request(
     caller_fields: Final = _caller_credential_fields(_REQUEST_FIELDS.validate_python(data))
     data["proxy_server_request"]["caller_credential_fields"] = caller_fields  # rebind-ok: data is an out-param
 
+    ## Replace the outgoing User-Agent with the caller's, when configured
+    _add_client_user_agent_to_data(data=data, request=request, general_settings=general_settings)
+
     ## Cache Controls
     cache_control_header: Final[str | None] = _headers.get("cache-control")
     if cache_control_header:
@@ -5711,6 +5719,73 @@ def add_provider_specific_headers_to_request(
     return any(
         anthropic_oauth_token_from_header(value) is not None for value in anthropic_oauth_credential_headers.values()
     )
+
+
+def _sanitized_client_user_agent(value: str | None) -> str | None:
+    """The caller's User-Agent if it is safe to put on an upstream request, else None.
+
+    Rejects rather than repairs: a User-Agent that needs fixing is not one the
+    upstream allowlist this feature serves would have accepted anyway, and a
+    silently rewritten value would be harder to explain than the default.
+    """
+    if value is None:
+        return None
+    candidate: Final = value.strip()
+    if not candidate:
+        return None
+    if len(candidate) > _MAX_FORWARDED_USER_AGENT_LENGTH:
+        return None
+    # CR/LF would let the value inject additional headers into the upstream call.
+    if any(char in candidate for char in ("\r", "\n")):
+        return None
+    # httpx encodes outgoing header values as latin-1; a non-ASCII value raises
+    # at send time, turning a cosmetic header into a failed request (see #34633).
+    if not candidate.isascii():
+        return None
+    return candidate
+
+
+def _add_client_user_agent_to_data(
+    *,
+    data: dict,
+    request: Request,
+    general_settings: dict[str, Any] | None,
+) -> None:
+    """Replace the proxy's outgoing User-Agent with the caller's, when configured.
+
+    Every upstream request carries some default User-Agent, and which one depends on
+    the provider client: paths served by the OpenAI SDK send its `AsyncOpenAI/Python
+    {version}`, while paths on LiteLLM's own httpx client send `litellm/{version}`
+    from `get_default_headers`. Some upstreams gate credentials on the *caller's*
+    User-Agent, so those deployments need the client's value on the wire instead.
+    A request only carries one User-Agent, so this replaces rather than appends.
+
+    Set per-request via `extra_headers` rather than on a client: clients are pooled
+    across requests so a client-level header cannot vary per caller, and only one of
+    the two default sources above is reachable from any single client anyway. This
+    hook runs once in `add_litellm_data_to_request`, the entry every LLM endpoint
+    shares, so one placement covers chat completions, messages and responses alike.
+    """
+    if not general_settings or general_settings.get("forward_client_user_agent_to_llm_api") is not True:
+        return
+
+    client_user_agent: Final = _sanitized_client_user_agent(
+        LiteLLMProxyRequestSetup._get_case_insensitive_header(dict(request.headers), "user-agent")
+    )
+    if client_user_agent is None:
+        verbose_proxy_logger.debug(
+            "forward_client_user_agent_to_llm_api is on but the request carried no usable User-Agent; "
+            "keeping the default outgoing value"
+        )
+        return
+
+    extra_headers: Final = data.setdefault("extra_headers", {})
+    if not isinstance(extra_headers, dict):
+        return
+    # An explicit User-Agent set upstream of this hook was chosen deliberately.
+    if any(name.lower() == "user-agent" for name in extra_headers):
+        return
+    extra_headers["User-Agent"] = client_user_agent
 
 
 def _add_otel_traceparent_to_data(data: dict[str, object], request: Request):

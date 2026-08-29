@@ -393,6 +393,15 @@ class UISettings(LiteLLMBaseModel):
         ),
     )
 
+    forward_client_user_agent_to_llm_api: bool = Field(
+        default=False,
+        description=(
+            "Sends the calling client's User-Agent upstream in place of LiteLLM's own. "
+            "Enable for upstreams that gate on the caller's User-Agent. A request carries "
+            "only one User-Agent, so litellm/{version} is not sent while this is on."
+        ),
+    )
+
     disable_agents_for_internal_users: bool = Field(
         default=False,
         description="If true, internal users cannot access agent management endpoints or the Agents page in the UI.",
@@ -532,6 +541,7 @@ ALLOWED_UI_SETTINGS_FIELDS: Final = {
     "allow_vector_stores_for_team_admins",
     "scope_user_search_to_org",
     "disable_custom_api_keys",
+    "forward_client_user_agent_to_llm_api",
     "disable_key_generate_for_org_admin",
     "enable_chat_ui",
     "enable_new_chat_ui",
@@ -588,6 +598,7 @@ _RUNTIME_GENERAL_SETTINGS_FLAGS: Final = [
     "allow_public_health_readiness_details",
     "forward_client_headers_to_llm_api",
     "forward_llm_provider_auth_headers",
+    "forward_client_user_agent_to_llm_api",
     "disable_agents_for_internal_users",
     "allow_agents_for_team_admins",
     "disable_vector_stores_for_internal_users",

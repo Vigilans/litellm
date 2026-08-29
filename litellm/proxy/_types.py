@@ -3371,6 +3371,14 @@ class ConfigGeneralSettings(LiteLLMPydanticObjectBase):
         None,
         description="Read-only access tokens the scheduled Skills Hub refresh uses, one per Git host, e.g. {'gitlab.example.com': 'os.environ/GITLAB_SKILLS_TOKEN'}. A host on a port other than 443 is written as 'host:port'. A token is sent only to its own host. Can only be set in the YAML config file.",
     )
+    forward_client_user_agent_to_llm_api: bool | None = Field(
+        None,
+        description=(
+            "If True, the caller's User-Agent replaces LiteLLM's own on the upstream request. "
+            "For upstreams that gate on the calling client's User-Agent. A request carries only "
+            "one User-Agent, so 'litellm/{version}' is not sent when this is on."
+        ),
+    )
     mcp_required_fields: list[str] | None = Field(
         None,
         description="List of MCP server fields that must be filled in for a submission to pass standards checks (e.g. ['description', 'source_url', 'alias']).",
