@@ -62,8 +62,15 @@ class TestRouting:
         why reasoning_effort 400s on the chat bridge."""
         assert self.route("moonshot/kimi-k3", "anthropic") is True
 
+    def test_copilot_claude_is_routed(self):
+        assert self.route("claude-sonnet-4.5", "github_copilot") is True
+
     def test_vertex_claude_is_routed(self):
         assert self.route("claude-3-5-sonnet-v2@20241022", "vertex_ai") is True
+
+    def test_copilot_gpt_is_not_routed(self):
+        """Same provider, non-Claude model: no native /v1/messages config."""
+        assert self.route("gpt-5.6", "github_copilot") is False
 
     def test_vertex_gemini_is_not_routed(self):
         assert self.route("gemini-2.5-pro", "vertex_ai") is False
