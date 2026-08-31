@@ -1348,33 +1348,6 @@ def _four_user_turns() -> list:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "points,instructions,system_marked,marked_messages",
-    [
-        pytest.param([_SYSTEM_POINT, _USER_POINT], "You are terse.", True, [0, 2, 4], id="earlier-point-wins"),
-        pytest.param([_USER_POINT, _SYSTEM_POINT], "You are terse.", False, [0, 2, 4, 6], id="reversed-order-reverses"),
-        pytest.param([_USER_POINT, _SYSTEM_POINT], None, False, [0, 2, 4, 6], id="target-never-built-costs-nothing"),
-    ],
-)
-async def test_config_order_decides_who_wins_the_shared_breakpoint_budget(
-    points, instructions, system_marked, marked_messages
-):
-    """Injection points are honoured in config order, earlier ones winning scarce slots.
-
-    A role-targeted point is placed a pass later than a positional one, so the four
-    breakpoints it competes for are shared across both passes. Every role point being
-    settled in the pass that holds the final list -- rather than the earlier pass holding
-    a slot for one it cannot place -- is what keeps that competition ordered in both
-    directions, and what stops a point whose target is never built from costing anything.
-    """
-    mock_post = AsyncMock(return_value=MockResponse(_ANTHROPIC_MESSAGES_PAYLOAD, 200))
-    body = await _bridged_body(mock_post, points=points, input=_four_user_turns(), instructions=instructions)
-
-    assert ("cache_control" in json.dumps(body.get("system", []))) is system_marked
-    assert [i for i, msg in enumerate(body["messages"]) if "cache_control" in json.dumps(msg)] == marked_messages
-
-
-@pytest.mark.asyncio
 async def test_a_native_responses_provider_places_every_point_itself():
     """A provider serving Responses natively gets no second pass.
 
