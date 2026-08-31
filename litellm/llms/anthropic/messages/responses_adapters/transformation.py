@@ -137,12 +137,12 @@ def _is_web_search_tool(tool: Mapping[str, object]) -> bool:
 
 
 def _web_search_tool(tool: Mapping[str, object]) -> dict[str, object]:  # mutable-ok: Responses tool payload
-    """Domain filters only exist on Responses' ``web_search``, so a filtered search moves off ``web_search_preview``."""
+    """Emit the hosted ``web_search`` tool, carrying domain filters and user_location when set."""
     filters: Final = _present_fields(tool, _WEB_SEARCH_FILTER_KEYS)
     location: Final = _present_fields(tool, ("user_location",))
     if filters:
         return {"type": "web_search", "filters": filters, **location}
-    return {"type": "web_search_preview", **location}
+    return {"type": "web_search", **location}
 
 
 def _allowed_callers_unsupported(tool: Mapping[str, object]) -> tuple[str, ...]:
@@ -1051,7 +1051,11 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         if tc_type == "any":
             return "required"
         elif tc_type == "tool":
-            return {"type": "function", "name": tool_choice.get("name", "")}
+            name = tool_choice.get("name", "")
+            # web_search is a hosted tool, not a function
+            if name == "web_search":
+                return {"type": "web_search"}
+            return {"type": "function", "name": name}
         elif tc_type == "none":
             return "none"
         return "auto"
