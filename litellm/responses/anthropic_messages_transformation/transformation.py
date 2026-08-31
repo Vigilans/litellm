@@ -488,15 +488,22 @@ def _translate_message_content(content: Any) -> list[dict[str, Any]]:
         if part_type == "input_image":
             block = _translate_input_image(part)
             if block is not None:
+                if "cache_control" in part:
+                    block["cache_control"] = part["cache_control"]
                 blocks.append(block)
         elif part_type == "input_file":
             block = _translate_input_file(part)
             if block is not None:
+                if "cache_control" in part:
+                    block["cache_control"] = part["cache_control"]
                 blocks.append(block)
         else:
             text = _content_part_text(part)
             if text:
-                blocks.append({"type": "text", "text": text})
+                text_block: dict[str, Any] = {"type": "text", "text": text}
+                if "cache_control" in part:
+                    text_block["cache_control"] = part["cache_control"]
+                blocks.append(text_block)
             elif text is None:
                 verbose_logger.debug(
                     "Responses -> Anthropic messages: dropping unsupported content part %s.",
