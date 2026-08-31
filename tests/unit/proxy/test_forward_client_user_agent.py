@@ -383,6 +383,7 @@ def _assert_forwarded_wire(
         ("messages", "gpt-4.1", "chat", "/chat/completions"),
         ("responses", "gpt-5.3-codex", "responses", "/responses"),
         ("messages", "claude-sonnet-5", None, "/v1/messages"),
+        ("responses", "claude-sonnet-5", None, "/v1/messages"),
     ],
 )
 async def test_forwarding_preserves_deployment_headers_on_wire(
