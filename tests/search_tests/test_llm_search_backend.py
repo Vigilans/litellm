@@ -325,6 +325,12 @@ def test_messages_use_web_search_citations_and_result_blocks():
             SearchModelEndpoint.ANTHROPIC_MESSAGES,
         ),
         (
+            "claude-sonnet-4.5",
+            "github_copilot",
+            {},
+            SearchModelEndpoint.ANTHROPIC_MESSAGES,
+        ),
+        (
             "other-model",
             "openai_like",
             {},
