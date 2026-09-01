@@ -19312,7 +19312,8 @@
         "output_cost_per_token": 4.2e-07,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_function_calling": true,
         "supports_native_streaming": true,
@@ -19335,7 +19336,8 @@
         "output_cost_per_token": 4.2e-07,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_function_calling": false,
         "supports_native_streaming": true,
@@ -28469,7 +28471,8 @@
         "output_cost_per_token": 4.2e-07,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -28492,7 +28495,11 @@
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
         "supports_prompt_caching": true,
-        "supports_tool_choice": true
+        "supports_tool_choice": true,
+        "supported_endpoints": [
+            "/v1/chat/completions",
+            "/v1/responses"
+        ]
     },
     "deepseek/deepseek-r1": {
         "cache_read_input_token_cost": 1.4e-07,
@@ -28507,7 +28514,11 @@
         "supports_function_calling": true,
         "supports_prompt_caching": true,
         "supports_reasoning": true,
-        "supports_tool_choice": true
+        "supports_tool_choice": true,
+        "supported_endpoints": [
+            "/v1/chat/completions",
+            "/v1/responses"
+        ]
     },
     "deepseek/deepseek-reasoner": {
         "cache_read_input_token_cost": 2.8e-08,
@@ -28523,7 +28534,8 @@
         "output_cost_per_token": 4.2e-07,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": false,
@@ -28548,7 +28560,11 @@
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
         "supports_prompt_caching": true,
-        "supports_tool_choice": true
+        "supports_tool_choice": true,
+        "supported_endpoints": [
+            "/v1/chat/completions",
+            "/v1/responses"
+        ]
     },
     "deepseek/deepseek-v3.2": {
         "cache_read_input_token_cost": 2.8e-08,
@@ -28563,7 +28579,11 @@
         "supports_function_calling": true,
         "supports_prompt_caching": true,
         "supports_reasoning": true,
-        "supports_tool_choice": true
+        "supports_tool_choice": true,
+        "supported_endpoints": [
+            "/v1/chat/completions",
+            "/v1/responses"
+        ]
     },
     "deepseek.v3-v1:0": {
         "successor_model": "deepseek.v3.2",
@@ -72385,7 +72405,8 @@
         "output_cost_per_token": 1.2e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -72442,7 +72463,8 @@
         "output_cost_per_token": 1.2e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -72496,7 +72518,8 @@
         "output_cost_per_token": 3.96e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -72609,7 +72632,8 @@
         "output_cost_per_token": 1.2e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -72671,7 +72695,8 @@
         "output_cost_per_token": 1.2e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,
@@ -72727,7 +72752,8 @@
         "output_cost_per_token": 3.96e-06,
         "source": "https://api-docs.deepseek.com/quick_start/pricing",
         "supported_endpoints": [
-            "/v1/chat/completions"
+            "/v1/chat/completions",
+            "/v1/responses"
         ],
         "supports_assistant_prefill": true,
         "supports_function_calling": true,

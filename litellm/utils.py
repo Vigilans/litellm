@@ -11717,6 +11717,14 @@ class ProviderConfigManager:
             from litellm.llms.sail.responses.transformation import SailResponsesAPIConfig
 
             return SailResponsesAPIConfig()
+        elif litellm.LlmProviders.DEEPSEEK == provider:
+            if model is None:
+                return None
+            from litellm.llms.deepseek.responses.transformation import (
+                DeepSeekResponsesAPIConfig,
+            )
+
+            return DeepSeekResponsesAPIConfig()
         elif litellm.LlmProviders.GITHUB_COPILOT == provider:
             from litellm.llms.github_copilot.responses.transformation import (
                 github_copilot_supports_responses_api,
