@@ -66,12 +66,9 @@ class HostedVLLMResponsesAPIConfig(OpenAIResponsesAPIConfig):
         # Remove trailing slashes
         api_base = api_base.rstrip("/")
 
-        # If api_base already ends with /v1, append /responses
-        # Otherwise append /v1/responses
-        if api_base.endswith("/v1"):
-            return join_api_base(api_base, "responses")
-
-        return join_api_base(api_base, "v1/responses")
+        # Accept the server root, the /v1 prefix, or the endpoint itself
+        root_url: Final = api_base.removesuffix("/responses").removesuffix("/v1")
+        return join_api_base(root_url, "v1/responses")
 
     def _system_item_placement(
         self,
@@ -87,4 +84,18 @@ class HostedVLLMResponsesAPIConfig(OpenAIResponsesAPIConfig):
 
     def supports_native_websocket(self) -> bool:
         """Hosted vLLM does not support native WebSocket for Responses API"""
+        return False
+
+    def should_fake_stream(
+        self,
+        model: str | None,
+        stream: bool | None,
+        custom_llm_provider: str | None = None,
+    ) -> bool:
+        """
+        vLLM streams /v1/responses natively for every model it serves. The
+        inherited OpenAI check reads supports_native_streaming from the model
+        registry, where self-hosted model names are absent, and would fake the
+        stream for them.
+        """
         return False

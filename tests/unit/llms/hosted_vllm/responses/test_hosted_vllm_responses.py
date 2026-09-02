@@ -10,7 +10,7 @@ hosted_vllm (and any OpenAI-compatible provider using add_provider_specific_para
 import json
 from collections.abc import Callable, Mapping
 from typing import Final
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -22,6 +22,7 @@ from litellm.litellm_core_utils.prompt_templates.mid_conversation_system import 
 from litellm.llms.hosted_vllm.responses.transformation import (
     HostedVLLMResponsesAPIConfig,
 )
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import LlmProviders
 from litellm.utils import ProviderConfigManager
@@ -152,6 +153,52 @@ def test_hosted_vllm_responses_api_url():
     )
     assert url_with_slash == "http://localhost:8000/v1/responses"
 
+    # api_base that already points at the endpoint
+    url_with_endpoint = config.get_complete_url(
+        api_base="http://localhost:8000/v1/responses",
+        litellm_params={},
+    )
+    assert url_with_endpoint == "http://localhost:8000/v1/responses"
+
+
+@pytest.mark.asyncio
+async def test_hosted_vllm_responses_streams_natively_for_a_model_outside_the_registry():
+    """
+    Self-hosted model names are absent from the model registry, so the
+    inherited OpenAI check would drop the outbound stream and replay a
+    completed response instead of forwarding vLLM's SSE.
+    """
+    completed = _make_mock_responses_api_response("streamed")
+    sse_events = [
+        b'event: response.created\ndata: {"type": "response.created", "response": ' + json.dumps(completed).encode() + b"}\n\n",
+        b'event: response.completed\ndata: {"type": "response.completed", "response": ' + json.dumps(completed).encode() + b"}\n\n",
+        b"data: [DONE]\n\n",
+    ]
+
+    async def aiter_bytes():
+        for event in sse_events:
+            yield event
+
+    streaming_response = MagicMock()
+    streaming_response.status_code = 200
+    streaming_response.headers = httpx.Headers({"content-type": "text/event-stream"})
+    streaming_response.aiter_bytes = aiter_bytes
+
+    with patch.object(AsyncHTTPHandler, "post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = streaming_response
+
+        stream = await litellm.aresponses(
+            model="hosted_vllm/not-in-catalog",
+            input="Hello, how are you?",
+            api_base="http://localhost:8000/v1",
+            api_key="test-key",
+            stream=True,
+        )
+        events = [event async for event in stream]
+
+    assert mock_post.call_args.kwargs["url"] == "http://localhost:8000/v1/responses"
+    assert mock_post.call_args.kwargs["json"]["stream"] is True
+    assert [event.type for event in events] == ["response.created", "response.completed"]
 
 def test_hosted_vllm_responses_api_url_requires_api_base():
     """Test get_complete_url() raises ValueError when api_base is not set."""
