@@ -896,7 +896,7 @@ async def test_a_chat_bridged_gateway_that_rejects_the_callers_tool_use_ids_gets
         create: Final = litellm.anthropic.messages.acreate if is_async else litellm.anthropic.messages.create
         try:
             pending: Final = create(
-                model="hosted_vllm/claude-gateway",
+                model="lm_studio/claude-gateway",
                 api_base="http://gateway.test/v1",
                 api_key="sk-test",
                 max_tokens=16,
@@ -948,7 +948,7 @@ async def test_a_chat_bridged_backend_gets_and_returns_its_own_tool_call_ids(mon
         response: Final = await python_messages.anthropic_messages(
             max_tokens=64,
             messages=_replayed_tool_round("functions.Bash:0"),
-            model="hosted_vllm/kimi-k2",
+            model="lm_studio/kimi-k2",
             api_base="http://kimi.test/v1",
             api_key="sk-test",
             tools=[{"name": "Bash", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}],

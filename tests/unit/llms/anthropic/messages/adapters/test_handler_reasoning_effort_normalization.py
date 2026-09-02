@@ -444,10 +444,24 @@ async def _body_sent_upstream(
     return json.loads(route.calls.last.request.read())
 
 
+def _without_hosted_vllm_native_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the chat-completions bridge for hosted_vllm; disable
+    this fork's native /v1/messages passthrough for hosted_vllm while they run."""
+    from litellm.llms.anthropic.messages.native import handler as native_handler
+
+    original: Final = native_handler.provider_messages_config
+    monkeypatch.setattr(
+        native_handler,
+        "provider_messages_config",
+        lambda model, provider, api_base=None: None if provider == "hosted_vllm" else original(model, provider, api_base),
+    )
+
+
 class TestADeclaredDeploymentRoundsTheMessagesTierOntoItsLevels:
     @pytest.fixture(autouse=True)
     def _httpx_transport(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+        _without_hosted_vllm_native_messages(monkeypatch)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1319,6 +1333,7 @@ class TestTheEffortBesideThinkingReachesTheTarget:
     @pytest.fixture(autouse=True)
     def _httpx_transport(self, monkeypatch: pytest.MonkeyPatch, local_model_cost_map: None) -> None:
         monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+        _without_hosted_vllm_native_messages(monkeypatch)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("litellm_params, model_info, upstream_url, upstream_body", _EFFORT_TARGETS)
@@ -1720,6 +1735,7 @@ class TestABareEffortOnAModelTheCostMapDoesNotList:
     @pytest.fixture(autouse=True)
     def _httpx_transport(self, monkeypatch: pytest.MonkeyPatch, local_model_cost_map: None) -> None:
         monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+        _without_hosted_vllm_native_messages(monkeypatch)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("drop_params", [True, False], ids=["drop_params", "no-drop_params"])
