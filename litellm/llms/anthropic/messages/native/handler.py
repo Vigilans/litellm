@@ -1098,7 +1098,20 @@ def anthropic_messages_handler(
         )
     )
     force_reasoning_effort = litellm_params.force_reasoning_effort
-    if force_reasoning_effort:
+    if force_reasoning_effort == "none":
+        # "none" means no reasoning at all. Anthropic's output_config has no such
+        # level, and merely omitting thinking leaves servers whose default is on
+        # (vLLM, SGLang, adaptive Claude models) reasoning anyway, so disable it
+        # explicitly and drop the effort the caller asked for.
+        anthropic_messages_optional_request_params["thinking"] = {"type": "disabled"}
+        requested_output_config = anthropic_messages_optional_request_params.get("output_config")
+        if isinstance(requested_output_config, dict) and "effort" in requested_output_config:
+            residual = {key: value for key, value in requested_output_config.items() if key != "effort"}
+            if residual:
+                anthropic_messages_optional_request_params["output_config"] = residual
+            else:
+                anthropic_messages_optional_request_params.pop("output_config", None)
+    elif force_reasoning_effort:
         output_config = (
             anthropic_messages_optional_request_params.get("output_config") or {}
         )

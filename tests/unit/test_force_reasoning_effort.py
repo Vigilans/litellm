@@ -313,6 +313,38 @@ class TestAnthropicMessagesForceReasoningEffort:
                 thinking.get("type") != "adaptive" or thinking.get("type") == "enabled"
             )
 
+    def test_force_none_disables_thinking(self):
+        """force_reasoning_effort="none" should turn reasoning off, not on.
+
+        Omitting thinking is not enough: servers whose default is reasoning-on
+        (vLLM, SGLang, adaptive Claude models) keep thinking unless the request
+        says so, and Anthropic's output_config has no "none" effort level.
+        """
+        from litellm.llms.anthropic.messages.native.handler import (
+            anthropic_messages_handler,
+        )
+
+        with patch(
+            "litellm.llms.anthropic.messages.native.handler.base_llm_http_handler.anthropic_messages_handler",
+        ) as mock_handler:
+            try:
+                anthropic_messages_handler(
+                    max_tokens=100,
+                    messages=[{"role": "user", "content": "hello"}],
+                    model="anthropic/claude-sonnet-4-20250514",
+                    output_config={"effort": "high"},
+                    force_reasoning_effort="none",
+                )
+            except (ValueError, TypeError, AttributeError):
+                pass
+
+            assert mock_handler.called, "mock handler was not called — test is a no-op"
+            optional_params = mock_handler.call_args.kwargs.get(
+                "anthropic_messages_optional_request_params", {}
+            )
+            assert optional_params.get("thinking") == {"type": "disabled"}
+            assert "output_config" not in optional_params
+
 
 # ---------------------------------------------------------------------------
 # GenericLiteLLMParams type
