@@ -11493,6 +11493,12 @@ class ProviderConfigManager:
                 return GithubCopilotAnthropicMessagesConfig()
         elif litellm.LlmProviders.EDENAI == provider:
             return litellm.EdenAIAnthropicMessagesConfig()
+        elif litellm.LlmProviders.HOSTED_VLLM == provider:
+            from litellm.llms.hosted_vllm.messages.transformation import (
+                HostedVLLMAnthropicMessagesConfig,
+            )
+
+            return HostedVLLMAnthropicMessagesConfig()
 
         from litellm.llms.openai_like.json_loader import JSONProviderRegistry
 
