@@ -110,7 +110,9 @@ class TestGithubCopilotResponsesAPITransformation:
         custom_headers = {
             "editor-version": "custom/2.0.0",
             "custom-header": "custom-value",
+            "User-Agent": "forwarded-client/1.0",
         }
+        original_headers = dict(custom_headers)
 
         headers = config.validate_environment(headers=custom_headers, model="gpt-5.1-codex", litellm_params={})
 
@@ -118,8 +120,12 @@ class TestGithubCopilotResponsesAPITransformation:
         assert headers["editor-version"] == "custom/2.0.0"
         # Custom header should be preserved
         assert headers["custom-header"] == "custom-value"
+        assert headers["User-Agent"] == "forwarded-client/1.0"
+        assert "user-agent" not in headers
         # Default headers should still be present
         assert headers["Authorization"] == "Bearer test-api-key-123"
+        assert headers["copilot-integration-id"] == "vscode-chat"
+        assert custom_headers == original_headers
 
     def test_get_initiator_with_assistant_role(self):
         """Test _get_initiator returns 'agent' for assistant role"""

@@ -23,6 +23,7 @@ import litellm
 from litellm._logging import verbose_logger
 from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
 from litellm.exceptions import AuthenticationError
+from litellm.litellm_core_utils.core_helpers import merge_headers
 from litellm.litellm_core_utils.url_utils import join_api_base
 from litellm.llms.base_llm.responses.transformation import STANDARD_MODE_REASONING_FIELD_VALUES, ReasoningFieldValues
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
@@ -233,7 +234,7 @@ class GithubCopilotResponsesAPIConfig(OpenAIResponsesAPIConfig):
 
             # Merge with existing headers (user's extra_headers take priority)
             merged_headers: Final = cast(  # cast-ok: both spreads are str-valued header dicts
-                "dict[str, str]", {**copilot_headers, **headers}
+                "dict[str, str]", merge_headers(copilot_headers, headers)
             )
             if user_session is not None:
                 pin_session_authorization(merged_headers, user_session.token, user_session.integration_id)

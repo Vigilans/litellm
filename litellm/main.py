@@ -111,6 +111,7 @@ from litellm.litellm_core_utils.chat_completion_agentic_loop import (
     maybe_run_chat_completion_agentic_loop,
 )
 from litellm.litellm_core_utils.completion_timeout import CompletionTimeout, StreamKind
+from litellm.litellm_core_utils.core_helpers import merge_headers
 from litellm.litellm_core_utils.dd_tracing import tracer
 from litellm.litellm_core_utils.exception_mapping_utils import mapped_stream_exception
 from litellm.litellm_core_utils.get_litellm_params import (
@@ -3018,7 +3019,9 @@ def _complete_custom_openai(
 
         user_session: Final = require_github_copilot_user_session(litellm_params)
         copilot_token: Final = user_session.token if user_session is not None else Authenticator().get_api_key()
-        copilot_headers: Final = with_caller_headers(get_copilot_default_headers(copilot_token), headers, extra_headers)
+        copilot_headers: Final = with_caller_headers(
+            get_copilot_default_headers(copilot_token), extra_headers, headers
+        )
         pin_session_authorization(
             copilot_headers, copilot_token, user_session.integration_id if user_session is not None else None
         )
@@ -6271,9 +6274,9 @@ def completion(
         ProviderSpecificHeader | Sequence[ProviderSpecificHeader] | None,
         kwargs.get("provider_specific_header", None),
     )
-    headers = (
-        cast(Mapping[str, object] | None, kwargs.get("headers", None))  # cast-ok: read from untyped kwargs
-        or extra_headers
+    headers = merge_headers(
+        cast(Mapping[str, object] | None, kwargs.get("headers", None)),  # cast-ok: read from untyped kwargs
+        extra_headers,
     )
 
     ensure_alternating_roles: Final = cast(  # cast-ok: read from untyped kwargs
@@ -6285,14 +6288,11 @@ def completion(
     assistant_continue_message: Final = cast(  # cast-ok: read from untyped kwargs
         ChatCompletionAssistantMessage | None, kwargs.get("assistant_continue_message", None)
     )
-    headers = {} if headers is None else dict(headers)
-    if extra_headers is not None:
-        headers.update(extra_headers)
     # Inject proxy auth headers if configured
     if litellm.proxy_auth is not None:
         try:
             proxy_headers: Final = _proxy_auth_headers(litellm.proxy_auth)
-            headers.update(proxy_headers)
+            headers = merge_headers(headers, proxy_headers)
         except Exception as e:
             verbose_logger.warning("Failed to get proxy auth headers: %s", e)
     num_retries: Final = cast(  # cast-ok: read from untyped kwargs

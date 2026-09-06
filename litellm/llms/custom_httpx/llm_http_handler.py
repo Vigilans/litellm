@@ -112,6 +112,7 @@ from litellm.litellm_core_utils.core_helpers import (
     callable_of,
     float_of,
     iter_items,
+    merge_headers,
     require_attributes,
     set_provider_response_headers_in_hidden_params,
     str_param,
@@ -1112,8 +1113,10 @@ def _merge_messages_header_sources(*sources: _HeaderItems | None) -> Mapping[str
     )
     merged_beta: Final = reduce(merge_anthropic_beta_headers, beta_values, "")
     return MappingProxyType(
-        {name: value for name, value in entries if name.lower() != "anthropic-beta"}
-        | ({"anthropic-beta": merged_beta} if merged_beta else {})
+        merge_headers(
+            *({name: value} for name, value in entries if name.lower() != "anthropic-beta"),
+            {"anthropic-beta": merged_beta} if merged_beta else None,
+        )
     )
 
 

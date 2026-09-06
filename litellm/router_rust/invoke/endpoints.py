@@ -35,6 +35,7 @@ from litellm.litellm_core_utils.batch_utils import get_router_metadata_variable_
 from litellm.litellm_core_utils.clientside_credential_handler import UPSTREAM_BOUND_PARAMS
 from litellm.litellm_core_utils.core_helpers import (
     independent_snapshot,  # pyright: ignore[reportUnknownVariableType]  # the shared helper uses untyped dicts
+    merge_headers,
     without,
 )
 from litellm.litellm_core_utils.internal_call_metadata import without_budget_reservation
@@ -989,6 +990,21 @@ async def compacted_attempt(
 _VECTOR_STORE_SEARCH_OPS: Final = frozenset({"vector_stores.main.asearch", "vector_stores.main.search"})
 
 
+def _attempt_extra_headers_override(
+    deployment_params: Mapping[str, object], request_kwargs: Mapping[str, object]
+) -> dict[str, object]:
+    deployment_headers: Final = deployment_params.get("extra_headers")
+    request_headers: Final = request_kwargs.get("extra_headers")
+    if (
+        isinstance(deployment_headers, Mapping)
+        and deployment_headers
+        and isinstance(request_headers, Mapping)
+        and request_headers
+    ):
+        return {"extra_headers": merge_headers(deployment_headers, request_headers)}
+    return {}
+
+
 def _deployment_params(
     plan: Plan, deployment: Mapping[str, object]
 ) -> dict[str, object]:  # mutable-ok: the attempt's own copy of the deployment params
@@ -1076,6 +1092,7 @@ def _attempt_call(
                     "caching": caching,
                     "client": model_client(core, plan, deployment, kwargs),
                     **kwargs,
+                    **_attempt_extra_headers_override(params, kwargs),
                 }
             )
             return AttemptCall(plan.host_op, final, kwargs, str(params.get("model")), group)
@@ -1278,6 +1295,7 @@ def _generic_attempt(
         **_deployment_call_params(plan.endpoint, data, kwargs),
         "caching": core.shaping.cache_responses,
         **kwargs,
+        **_attempt_extra_headers_override(data, kwargs),
         **shadow_extras,
         "model": model_name,
         **_session_with_model(kwargs.get("session"), model_name),

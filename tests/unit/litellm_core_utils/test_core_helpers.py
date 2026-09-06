@@ -41,6 +41,7 @@ from litellm.litellm_core_utils.core_helpers import (
     keyword_arguments,
     length_of,
     map_finish_reason,
+    merge_headers,
     normalize_drop_params,
     only,
     preserve_upstream_non_openai_attributes,
@@ -236,6 +237,27 @@ class TestBudgetReservationBinding:
 
         assert budget_reservation_from_metadata(metadata) is None
         assert "user_api_key_budget_reservation" not in metadata
+
+
+def test_merge_headers_is_case_insensitive_and_preserves_inputs():
+    deployment = {"User-Agent": "deployment", "X-Deployment": "yes"}
+    middle = MappingProxyType({"X-Middle": "yes", "user-agent": "middle"})
+    request = {"USER-AGENT": "request", "X-Request": "yes"}
+    deployment_before = deployment.copy()
+    request_before = request.copy()
+
+    merged = merge_headers(deployment, middle, request)
+
+    assert merged == {
+        "X-Deployment": "yes",
+        "X-Middle": "yes",
+        "USER-AGENT": "request",
+        "X-Request": "yes",
+    }
+    assert deployment == deployment_before
+    assert request == request_before
+    assert merged is not deployment
+    assert merged is not request
 
 
 class TestGetOrCreateMetadataBucket:

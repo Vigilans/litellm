@@ -119,6 +119,14 @@ def qualify_agentic_followup_model(patch_model: str | None, model: str, custom_l
     return qualify_provider_stripped_model(patch_model, custom_llm_provider)
 
 
+HeaderValueT = TypeVar("HeaderValueT")
+
+
+def merge_headers(*sources: Mapping[str, HeaderValueT] | None) -> dict[str, HeaderValueT]:
+    merged: Final[dict[str, tuple[str, HeaderValueT]]] = {
+        key.lower(): (key, value) for source in sources if source is not None for key, value in source.items()
+    }
+    return {key: value for key, value in merged.values()}
 def safe_divide_seconds(seconds: float, denominator: float, default: float | None = None) -> float | None:
     """
     Safely divide seconds by denominator, handling zero division.

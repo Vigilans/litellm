@@ -180,8 +180,9 @@ def test_github_copilot_config_get_openai_compatible_provider_info():
 @patch("litellm.llms.github_copilot.authenticator.Authenticator.get_api_key")
 @patch("litellm.main.openai_chat_completions.completion")
 @patch("litellm.llms.openai.openai.OpenAIChatCompletion.completion")
+@pytest.mark.parametrize("existing_headers", [None, {"Authorization": "Bearer earlier-header-auth"}])
 def test_completion_github_copilot_mock_response(
-    mock_class_completion, mock_instance_completion, mock_get_api_key, monkeypatch
+    mock_class_completion, mock_instance_completion, mock_get_api_key, monkeypatch, existing_headers
 ):
     """Test the completion function with GitHub Copilot provider."""
 
@@ -191,6 +192,12 @@ def test_completion_github_copilot_mock_response(
 
     mock_api_key = "gh.test-key-123456789"
     mock_get_api_key.return_value = mock_api_key
+    proxy_auth = MagicMock()
+    proxy_auth.get_auth_headers.return_value = {
+        "Authorization": "Bearer resolved-proxy-auth",
+        "X-Proxy-Auth-Sentinel": "resolved-proxy-value",
+    }
+    monkeypatch.setattr(litellm, "proxy_auth", proxy_auth)
 
     mock_response = MagicMock()
     mock_response.choices = [MagicMock()]
@@ -207,12 +214,17 @@ def test_completion_github_copilot_mock_response(
 
     headers = {
         "editor-version": "Neovim/0.9.0",
-        "Copilot-Integration-Id": "vscode-chat",
+        "User-Agent": "forwarded-client/1.0",
+        "X-Deployment-Sentinel": "deployment-value",
+        "authorization": "Bearer stale-deployment-auth",
+        "x-proxy-auth-sentinel": "stale-deployment-value",
     }
+    original_headers = dict(headers)
 
     response = completion(
         model="github_copilot/gpt-4",
         messages=messages,
+        headers=existing_headers,
         extra_headers=headers,
     )
 
@@ -227,6 +239,16 @@ def test_completion_github_copilot_mock_response(
     _, kwargs = invoked[0].call_args
 
     assert "headers" in kwargs
+    assert kwargs["headers"] == kwargs["optional_params"]["extra_headers"]
+    assert kwargs["headers"]["user-agent"] == "forwarded-client/1.0"
+    assert "User-Agent" not in kwargs["headers"]
+    assert kwargs["headers"]["copilot-integration-id"] == "vscode-chat"
+    assert kwargs["headers"]["X-Deployment-Sentinel"] == "deployment-value"
+    assert kwargs["headers"]["Authorization"] == f"Bearer {mock_api_key}"
+    assert "authorization" not in kwargs["headers"]
+    assert kwargs["headers"]["x-proxy-auth-sentinel"] == "resolved-proxy-value"
+    assert "X-Proxy-Auth-Sentinel" not in kwargs["headers"]
+    assert headers == original_headers
     assert kwargs.get("model") == "gpt-4"
     assert kwargs.get("messages") == messages
 
@@ -365,6 +387,43 @@ def test_x_initiator_header_user_request():
     )
 
     assert headers["X-Initiator"] == "user"
+
+
+def test_chat_validate_environment_merges_copilot_defaults_case_insensitively_without_mutating_input():
+    config = GithubCopilotConfig()
+    config.authenticator = MagicMock()
+    config.authenticator.get_api_key.return_value = "gh.test-key-123"
+    supplied_headers = {
+        "User-Agent": "forwarded-client/1.0",
+        "X-Deployment-Sentinel": "deployment-value",
+    }
+    original_headers = dict(supplied_headers)
+
+    validated_headers = config.validate_environment(
+        headers=supplied_headers,
+        model="github_copilot/gpt-4-vision-preview",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this image"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+                ],
+            }
+        ],
+        optional_params={},
+        litellm_params={},
+        api_key="test-openai-compatible-key",
+        api_base=None,
+    )
+
+    assert validated_headers["User-Agent"] == "forwarded-client/1.0"
+    assert "user-agent" not in validated_headers
+    assert validated_headers["copilot-integration-id"] == "vscode-chat"
+    assert validated_headers["X-Deployment-Sentinel"] == "deployment-value"
+    assert validated_headers["X-Initiator"] == "user"
+    assert validated_headers["Copilot-Vision-Request"] == "true"
+    assert supplied_headers == original_headers
 
 
 def test_x_initiator_header_agent_request_with_assistant():

@@ -508,8 +508,15 @@ def test_github_copilot_anthropic_messages_validate_environment_preserves_caller
     config.authenticator.get_api_key.return_value = "gh.test-key"
     config.authenticator.get_api_base.return_value = None
 
+    supplied_headers = {
+        "Anthropic-Version": "2024-10-22",
+        "User-Agent": "forwarded-client/1.0",
+        "X-Deployment-Sentinel": "deployment-value",
+    }
+    original_headers = dict(supplied_headers)
+
     validated_headers, _ = config.validate_anthropic_messages_environment(
-        headers={"anthropic-version": "2024-10-22"},
+        headers=supplied_headers,
         model="github_copilot/claude-haiku-4.5",
         messages=[{"role": "user", "content": "Hello"}],
         optional_params={},
@@ -518,7 +525,15 @@ def test_github_copilot_anthropic_messages_validate_environment_preserves_caller
         api_base=None,
     )
 
-    assert validated_headers["anthropic-version"] == "2024-10-22"
+    assert validated_headers["Anthropic-Version"] == "2024-10-22"
+    assert "anthropic-version" not in validated_headers
+    assert validated_headers["User-Agent"] == "forwarded-client/1.0"
+    assert "user-agent" not in validated_headers
+    assert validated_headers["X-Deployment-Sentinel"] == "deployment-value"
+    assert validated_headers["copilot-integration-id"] == "vscode-chat"
+    assert validated_headers["openai-intent"] == "messages-proxy"
+    assert validated_headers["x-interaction-type"] == "messages-proxy"
+    assert supplied_headers == original_headers
 
 
 def test_github_copilot_anthropic_messages_validate_environment_injects_context_management_beta():

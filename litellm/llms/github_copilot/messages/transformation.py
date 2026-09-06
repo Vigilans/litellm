@@ -13,6 +13,7 @@ from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     drops_unsupported_params,
     loads_json_object,
+    merge_headers,
 )
 from litellm.litellm_core_utils.prompt_templates.factory import EMPTY_TEXT_PLACEHOLDER
 from litellm.litellm_core_utils.url_utils import ensure_api_route
@@ -295,24 +296,23 @@ class GithubCopilotAnthropicMessagesConfig(AnthropicMessagesConfig):
                 message=str(e),
             )
 
-        # Merge Copilot headers with provided headers
         copilot_headers: Final = get_copilot_default_headers(dynamic_api_key)
-        for key, value in copilot_headers.items():
-            if key not in headers:
-                headers[key] = value
+        headers = merge_headers(
+            copilot_headers,
+            {"anthropic-version": "2023-06-01"},
+            headers,
+            {
+                "openai-intent": "messages-proxy",
+                "x-interaction-type": "messages-proxy",
+                "x-github-api-version": _MESSAGES_PROXY_API_VERSION,
+            },
+        )
         if user_session is not None:
             pin_session_authorization(
                 cast("dict[str, str]", headers),  # cast-ok: headers is a str-valued request dict at runtime
                 user_session.token,
                 user_session.integration_id,
             )
-
-        headers["openai-intent"] = "messages-proxy"
-        headers["x-interaction-type"] = "messages-proxy"
-        headers["x-github-api-version"] = _MESSAGES_PROXY_API_VERSION
-
-        if "anthropic-version" not in headers:
-            headers["anthropic-version"] = "2023-06-01"
 
         headers = self._update_headers_with_anthropic_beta(
             headers, optional_params, custom_llm_provider="github_copilot", messages=messages

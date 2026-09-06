@@ -267,6 +267,174 @@ async def test_chat_on_a_mixed_group_still_reaches_the_leg_without_decisions_sup
     assert response._hidden_params["model_id"] == "bedrock-leg"
 
 
+def _header_merge_router() -> Router:
+    return Router(
+        model_list=[
+            {
+                "model_name": "primary",
+                "litellm_params": {
+                    "model": "openai/primary",
+                    "api_key": "sk-test",
+                    "extra_headers": {"User-Agent": "deployment", "X-Primary": "yes"},
+                },
+            }
+        ],
+        num_retries=0,
+    )
+
+
+def test_router_completion_merges_nonempty_request_headers_without_mutating_inputs():
+    router = _header_merge_router()
+    request_headers = {"user-agent": "request", "X-Request": "yes"}
+    request_before = request_headers.copy()
+    deployment_headers = router.model_list[0]["litellm_params"]["extra_headers"]
+    deployment_before = deployment_headers.copy()
+    captured = {}
+
+    with patch("litellm.completion", side_effect=lambda **kwargs: captured.update(kwargs) or MagicMock()):
+        router._completion("primary", [{"role": "user", "content": "hi"}], extra_headers=request_headers)
+
+    assert captured["extra_headers"] == {"X-Primary": "yes", "user-agent": "request", "X-Request": "yes"}
+    assert request_headers == request_before
+    assert deployment_headers == deployment_before
+
+
+def test_router_completion_uses_deployment_headers_when_request_headers_are_missing():
+    router = _header_merge_router()
+    captured = {}
+
+    with patch("litellm.completion", side_effect=lambda **kwargs: captured.update(kwargs) or MagicMock()):
+        router._completion("primary", [{"role": "user", "content": "hi"}])
+
+    assert captured["extra_headers"] == {"User-Agent": "deployment", "X-Primary": "yes"}
+
+
+@pytest.mark.parametrize("deployment_headers", [pytest.param(..., id="missing"), None, {}])
+def test_router_completion_preserves_nonempty_request_headers_without_nonempty_deployment_headers(deployment_headers):
+    litellm_params = {"model": "openai/primary", "api_key": "sk-test"}
+    if deployment_headers is not ...:
+        litellm_params["extra_headers"] = deployment_headers
+    router = Router(model_list=[{"model_name": "primary", "litellm_params": litellm_params}], num_retries=0)
+    request_headers = {"X-Request": "yes"}
+    captured = {}
+
+    with patch("litellm.completion", side_effect=lambda **kwargs: captured.update(kwargs) or MagicMock()):
+        router._completion("primary", [{"role": "user", "content": "hi"}], extra_headers=request_headers)
+
+    assert captured["extra_headers"] is request_headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_headers", [None, {}])
+async def test_router_acompletion_preserves_none_and_empty_request_headers(request_headers):
+    router = _header_merge_router()
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    with patch("litellm.acompletion", side_effect=fake_acompletion):
+        await router._acompletion(
+            "primary",
+            [{"role": "user", "content": "hi"}],
+            extra_headers=request_headers,
+        )
+
+    assert captured["extra_headers"] is request_headers
+
+
+@pytest.mark.asyncio
+async def test_router_generic_dispatch_merges_nonempty_request_headers():
+    router = _header_merge_router()
+    captured = {}
+
+    async def fake_call(**kwargs):
+        captured.update(kwargs)
+        return "ok"
+
+    result = await router._ageneric_api_call_with_fallbacks_helper(
+        model="primary",
+        original_generic_function=fake_call,
+        extra_headers={"user-agent": "request", "X-Request": "yes"},
+    )
+
+    assert result == "ok"
+    assert captured["extra_headers"] == {"X-Primary": "yes", "user-agent": "request", "X-Request": "yes"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_headers", [None, {}])
+async def test_router_generic_dispatch_preserves_none_and_empty_request_headers(request_headers):
+    router = _header_merge_router()
+    captured = {}
+
+    async def fake_call(**kwargs):
+        captured.update(kwargs)
+        return "ok"
+
+    await router._ageneric_api_call_with_fallbacks_helper(
+        model="primary",
+        original_generic_function=fake_call,
+        extra_headers=request_headers,
+    )
+
+    assert captured["extra_headers"] is request_headers
+
+
+@pytest.mark.asyncio
+async def test_router_fallback_does_not_carry_primary_deployment_headers_to_fallback():
+    router = Router(
+        model_list=[
+            {
+                "model_name": "primary",
+                "litellm_params": {
+                    "model": "openai/primary",
+                    "api_key": "sk-test",
+                    "extra_headers": {"X-Deployment": "primary", "X-Primary-Only": "yes"},
+                },
+            },
+            {
+                "model_name": "fallback",
+                "litellm_params": {
+                    "model": "openai/fallback",
+                    "api_key": "sk-test",
+                    "extra_headers": {"X-Deployment": "fallback", "X-Fallback-Only": "yes"},
+                },
+            },
+        ],
+        fallbacks=[{"primary": ["fallback"]}],
+        num_retries=0,
+    )
+    primary_headers = router.model_list[0]["litellm_params"]["extra_headers"]
+    fallback_headers = router.model_list[1]["litellm_params"]["extra_headers"]
+    primary_before = primary_headers.copy()
+    fallback_before = fallback_headers.copy()
+    attempts = []
+
+    async def fake_acompletion(**kwargs):
+        attempts.append((kwargs["model"], dict(kwargs["extra_headers"])))
+        if kwargs["model"] == "openai/primary":
+            raise litellm.InternalServerError(message="down", model="openai/primary", llm_provider="openai")
+        return litellm.ModelResponse(model=kwargs["model"], choices=[])
+
+    request_headers = {"X-Request": "yes"}
+    with patch("litellm.acompletion", side_effect=fake_acompletion):
+        await router.acompletion(
+            model="primary",
+            messages=[{"role": "user", "content": "hi"}],
+            extra_headers=request_headers,
+        )
+
+    assert attempts == [
+        ("openai/primary", {"X-Deployment": "primary", "X-Primary-Only": "yes", "X-Request": "yes"}),
+        ("openai/fallback", {"X-Deployment": "fallback", "X-Fallback-Only": "yes", "X-Request": "yes"}),
+    ]
+    assert primary_headers == primary_before
+    assert fallback_headers == fallback_before
+    assert request_headers == {"X-Request": "yes"}
+
+
 @pytest.mark.asyncio
 async def test_encrypted_content_affinity_model_group_config_is_additive():
     from litellm.responses.utils import ResponsesAPIRequestUtils

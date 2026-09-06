@@ -13,7 +13,7 @@ from datetime import datetime
 from itertools import chain
 from types import MappingProxyType
 from typing import Final, Literal, TypeAlias
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpcore
 import httpx
@@ -1789,15 +1789,19 @@ async def test_async_anthropic_messages_handler_header_priority():
 
     # Test with all three header sources
     kwargs = {
-        "headers": {"X-Priority": "forwarded", "X-Forwarded-Only": "keep"},
+        "headers": {"x-priority": "forwarded", "X-Forwarded-Only": "keep"},
         "extra_headers": {"X-Priority": "extra", "X-Extra-Only": "also-keep"},
+    }
+    original_kwargs = {
+        "headers": dict(kwargs["headers"]),
+        "extra_headers": dict(kwargs["extra_headers"]),
     }
 
     with patch(
         "litellm.litellm_core_utils.get_provider_specific_headers.ProviderSpecificHeaderUtils.get_provider_specific_headers"
     ) as mock_provider_headers:
         mock_provider_headers.return_value = {
-            "X-Priority": "provider",
+            "X-PRIORITY": "provider",
             "X-Provider-Only": "keep-this-too",
         }
 
@@ -1828,11 +1832,14 @@ async def test_async_anthropic_messages_handler_header_priority():
             pass
 
         # Verify priority: provider_specific should win
-        assert captured_headers["X-Priority"] == "provider"
+        assert captured_headers["X-PRIORITY"] == "provider"
+        assert "X-Priority" not in captured_headers
+        assert "x-priority" not in captured_headers
         # Verify all unique headers from different sources are present
         assert captured_headers["X-Forwarded-Only"] == "keep"
         assert captured_headers["X-Extra-Only"] == "also-keep"
         assert captured_headers["X-Provider-Only"] == "keep-this-too"
+        assert kwargs == original_kwargs
 
 
 class _AnthropicMessagesUpstream:
@@ -3186,6 +3193,78 @@ def test_responses_handler_signs_after_fake_stream_prep_strips_stream():
     assert post_kwargs.get("data") == b'{"input": "hi"}'
     assert "json" not in post_kwargs
     assert "stream" in post_kwargs
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_responses_handler_merges_extra_headers_before_signing_case_insensitively(is_async):
+    provider_config = MagicMock()
+    provider_config.validate_environment.return_value = {
+        "user-agent": "provider-default/1.0",
+        "copilot-integration-id": "vscode-chat",
+    }
+    provider_config.get_complete_url.return_value = "https://api.githubcopilot.test/responses"
+    provider_config.transform_responses_api_request.return_value = {"input": "hi"}
+    provider_config.async_transform_responses_api_request = AsyncMock(return_value={"input": "hi"})
+    provider_config.should_fake_stream.return_value = False
+    provider_config.transform_response_api_response.return_value = ResponsesAPIResponse(
+        id="resp_1",
+        created_at=0,
+        output=[],
+        status="completed",
+        model="gpt-5.3-codex",
+    )
+    supplied_headers = {
+        "User-Agent": "forwarded-client/1.0",
+        "X-Deployment-Sentinel": "deployment-value",
+    }
+    original_headers = dict(supplied_headers)
+    signed_headers = {}
+
+    def capture_sign(**kwargs):
+        signed_headers.update(kwargs["headers"])
+        return kwargs["headers"], None
+
+    provider_config.sign_request.side_effect = capture_sign
+    logging_obj = MagicMock()
+    handler = BaseLLMHTTPHandler()
+
+    if is_async:
+        client = MagicMock(spec=AsyncHTTPHandler)
+        client.post = AsyncMock(return_value=MagicMock())
+        asyncio.run(
+            handler.async_response_api_handler(
+                model="gpt-5.3-codex",
+                input="hi",
+                responses_api_provider_config=provider_config,
+                response_api_optional_request_params={},
+                custom_llm_provider="github_copilot",
+                litellm_params=GenericLiteLLMParams(),
+                logging_obj=logging_obj,
+                extra_headers=supplied_headers,
+                client=client,
+            )
+        )
+    else:
+        client = MagicMock(spec=HTTPHandler)
+        client.post.return_value = MagicMock()
+        handler.response_api_handler(
+            model="gpt-5.3-codex",
+            input="hi",
+            responses_api_provider_config=provider_config,
+            response_api_optional_request_params={},
+            custom_llm_provider="github_copilot",
+            litellm_params=GenericLiteLLMParams(),
+            logging_obj=logging_obj,
+            extra_headers=supplied_headers,
+            client=client,
+        )
+
+    assert signed_headers["User-Agent"] == "forwarded-client/1.0"
+    assert "user-agent" not in signed_headers
+    assert signed_headers["copilot-integration-id"] == "vscode-chat"
+    assert signed_headers["X-Deployment-Sentinel"] == "deployment-value"
+    assert client.post.call_args.kwargs["headers"] == signed_headers
+    assert supplied_headers == original_headers
 
 
 def _make_compact_handler_call(signed_body, is_async):
