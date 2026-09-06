@@ -532,6 +532,26 @@ def test_delta_maps_reasoning_to_reasoning_content():
     assert not hasattr(delta4, "reasoning_content")
 
 
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"reasoning_text": "THINK"}, "THINK"),
+        ({"reasoning_text": "THINK", "reasoning": "alias"}, "THINK"),
+        ({"reasoning_content": "canonical", "reasoning_text": "THINK"}, "canonical"),
+        ({"reasoning_content": "", "reasoning_text": "THINK"}, ""),
+        ({"reasoning_text": None, "reasoning": "alias"}, "alias"),
+    ],
+)
+def test_delta_normalizes_reasoning_text(fields, expected):
+    from litellm.types.utils import Delta
+
+    delta = Delta(content="OK", reasoning_opaque="opaque-sentinel", **fields)
+    assert delta.reasoning_content == expected
+    assert "reasoning_text" not in delta.model_dump()
+    assert delta.content == "OK"
+    assert delta.reasoning_opaque == "opaque-sentinel"
+
+
 def test_message_accepts_thinking_block_with_null_signature():
     """Open-source reasoning models (DeepSeek-R1, Qwen, etc.) emit thinking blocks
     without an Anthropic-style signature. Message must accept signature=None so the

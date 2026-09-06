@@ -1687,12 +1687,14 @@ class Delta(SafeAttributeModel, OpenAIObject):
         annotations: list[ChatCompletionAnnotation] | None = None,
         **params,
     ) -> None:
-        # Map 'reasoning' to 'reasoning_content' for providers that return
-        # delta.reasoning (e.g., Cerebras, Groq gpt-oss models).
-        # Must be done before super().__init__ to prevent 'reasoning' from
-        # leaking as an extra attribute on the parent model.
-        if reasoning_content is None and "reasoning" in params:
-            reasoning_content = params.pop("reasoning", None)
+        normalized_reasoning_content: Final = next(
+            (
+                value
+                for value in (reasoning_content, params.pop("reasoning_text", None), params.pop("reasoning", None))
+                if value is not None
+            ),
+            None,
+        )
 
         super().__init__(**params)
         add_provider_specific_fields(self, params.get("provider_specific_fields", {}))
@@ -1755,8 +1757,8 @@ class Delta(SafeAttributeModel, OpenAIObject):
         if annotations is not None:
             extra["annotations"] = annotations
 
-        if reasoning_content is not None:
-            self.reasoning_content = reasoning_content
+        if normalized_reasoning_content is not None:
+            self.reasoning_content = normalized_reasoning_content
         else:
             # ensure default response matches OpenAI spec
             del self.reasoning_content

@@ -110,6 +110,51 @@ def test_bedrock_stream_cost_uses_registered_rates_over_profile_prices(
     )
 
 
+@pytest.mark.parametrize("snapshot_dict", [False, True])
+@pytest.mark.parametrize(
+    "snapshots, expected_total",
+    [
+        ([(10, 2, 32)], 32),
+        ([(10, 22, 32)], 32),
+        ([(10, 2, 40), (10, 2, 32)], 32),
+        ([(10, 2, 32), (10, 2, 11)], 12),
+        ([(10, 1, 100), (10, 2, 12)], 12),
+        ([(10, 2, 32), (10, 1, 11)], 11),
+    ],
+)
+def test_stream_usage_preserves_last_matching_total(snapshots, expected_total, snapshot_dict):
+    from litellm.litellm_core_utils.streaming_handler import calculate_total_usage
+
+    chunks = [
+        ModelResponseStream(
+            model="gemini-3.7-flash",
+            choices=[StreamingChoices(index=0, delta=Delta(content="OK"), finish_reason="stop")],
+            usage=Usage(prompt_tokens=p, completion_tokens=c, total_tokens=t, reasoning_tokens=20),
+        )
+        for p, c, t in snapshots
+    ]
+    inputs = [chunk.model_dump() for chunk in chunks] if snapshot_dict else chunks
+    assembled = stream_chunk_builder(inputs)
+    hidden = calculate_total_usage(inputs)
+    for usage in (assembled.usage, hidden):
+        assert usage.total_tokens == expected_total
+        assert usage.completion_tokens == snapshots[-1][1]
+        assert usage.completion_tokens_details.reasoning_tokens == 20
+
+
+def test_stream_usage_does_not_take_total_from_partial_events():
+    from litellm.litellm_core_utils.streaming_handler import calculate_total_usage
+
+    chunks = [
+        {"usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 101}},
+        {"usage": {"completion_tokens": 2, "total_tokens": 2}},
+    ]
+    processor = ChunkProcessor(chunks=chunks)
+    public_usage = processor.calculate_usage(chunks, model="gpt-4o", completion_output="OK")
+    hidden_usage = calculate_total_usage(chunks)
+    assert public_usage.total_tokens == hidden_usage.total_tokens == 12
+
+
 def test_get_combined_tool_content():
     chunks = [
         ModelResponseStream(
