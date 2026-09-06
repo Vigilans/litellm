@@ -11,6 +11,7 @@ and summary/auto-summary behavior.
 
 import os
 import sys
+from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
@@ -113,6 +114,124 @@ class TestThinkingToReasoningEffort:
         result = self._map("claude-sonnet-4", {"thinking": thinking})
         # Claude should flatten to just the effort string
         assert result["reasoning_effort"] == "high"
+
+    def _transform(self, model, optional_params):
+        return GithubCopilotConfig().transform_request(
+            model=model,
+            messages=[{"role": "user", "content": "Hello"}],
+            optional_params=optional_params,
+            litellm_params={"custom_llm_provider": "github_copilot"},
+            headers={},
+        )
+
+    @pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash"])
+    @pytest.mark.parametrize("effort", ["low", "medium", "high"])
+    def test_effort_string_is_preserved(self, model, effort):
+        result = self._transform(model, {"reasoning_effort": effort})
+
+        assert result["reasoning_effort"] == effort
+        assert "extra_body" not in result
+
+    @pytest.mark.parametrize("summary", ["auto", "concise", "detailed"])
+    def test_dict_reasoning_adds_google_include_thoughts(self, summary):
+        optional_params = {
+            "reasoning_effort": {"effort": "high", "summary": summary},
+            "extra_body": {
+                "extra_body": {
+                    "google": {
+                        "thinking_config": {"thinking_budget": 123},
+                        "safety_settings": [{"category": "test"}],
+                    },
+                    "other_provider": {"value": True},
+                },
+                "sdk_extension": "preserved",
+            },
+        }
+        original = deepcopy(optional_params)
+
+        result = self._transform("gemini-3.8-flash", optional_params)
+
+        assert result["reasoning_effort"] == "high"
+        assert result["extra_body"] == {
+            "extra_body": {
+                "google": {
+                    "thinking_config": {
+                        "thinking_budget": 123,
+                        "include_thoughts": True,
+                    },
+                    "safety_settings": [{"category": "test"}],
+                },
+                "other_provider": {"value": True},
+            },
+            "sdk_extension": "preserved",
+        }
+        assert optional_params == original
+
+    def test_summary_only_adds_include_thoughts_without_inventing_effort(self):
+        result = self._transform(
+            "gemini-3.7-flash",
+            {"reasoning_effort": {"summary": "detailed"}},
+        )
+
+        assert "reasoning_effort" not in result
+        assert result["extra_body"]["extra_body"]["google"]["thinking_config"]["include_thoughts"] is True
+
+    @pytest.mark.parametrize("explicit_value", [False, True])
+    def test_explicit_include_thoughts_wins(self, explicit_value):
+        result = self._transform(
+            "gemini-3.8-flash",
+            {
+                "reasoning_effort": {"effort": "medium", "summary": "detailed"},
+                "extra_body": {
+                    "extra_body": {
+                        "google": {"thinking_config": {"include_thoughts": explicit_value}}
+                    }
+                },
+            },
+        )
+
+        assert result["extra_body"]["extra_body"]["google"]["thinking_config"]["include_thoughts"] is explicit_value
+
+    def test_flat_extra_body_is_not_relocated_or_inspected(self):
+        optional_params = {
+            "reasoning_effort": {"effort": "high", "summary": "detailed"},
+            "extra_body": {
+                "google": {"thinking_config": {"thinking_budget": 123}},
+                "sdk_extension": "preserved",
+            },
+        }
+        original = deepcopy(optional_params)
+
+        result = self._transform("gemini-3.8-flash", optional_params)
+
+        assert result["reasoning_effort"] == "high"
+        assert result["extra_body"]["google"] == original["extra_body"]["google"]
+        assert result["extra_body"]["sdk_extension"] == "preserved"
+        assert result["extra_body"]["extra_body"] == {
+            "google": {"thinking_config": {"include_thoughts": True}}
+        }
+        assert optional_params == original
+
+    @pytest.mark.parametrize("reasoning_effort", [None, "none", "disable", "disabled"])
+    @patch(
+        "litellm.llms.anthropic.messages.utils.is_reasoning_auto_summary_enabled",
+        return_value=True,
+    )
+    def test_auto_summary_does_not_inject_without_enabled_reasoning(self, mock_auto, reasoning_effort):
+        optional_params = {} if reasoning_effort is None else {"reasoning_effort": reasoning_effort}
+
+        result = self._transform("gemini-3.8-flash", optional_params)
+
+        assert "extra_body" not in result
+
+    @patch(
+        "litellm.llms.anthropic.messages.utils.is_reasoning_auto_summary_enabled",
+        return_value=True,
+    )
+    def test_auto_summary_injects_for_explicit_enabled_reasoning(self, mock_auto):
+        result = self._transform("gemini-3.8-flash", {"reasoning_effort": "low"})
+
+        assert result["extra_body"]["extra_body"]["google"]["thinking_config"]["include_thoughts"] is True
 
     @patch(
         "litellm.llms.anthropic.messages.utils.is_reasoning_auto_summary_enabled",
