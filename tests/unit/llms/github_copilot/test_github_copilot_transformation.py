@@ -11,8 +11,9 @@ import pytest
 import litellm
 
 # Import at the top to make the patch work correctly
-from litellm import ModelResponse, completion
+from litellm import ModelResponse, acompletion, completion
 from litellm.exceptions import AuthenticationError
+from litellm.llms.github_copilot.authenticator import Authenticator
 from litellm.llms.github_copilot.chat.transformation import GithubCopilotConfig
 from litellm.llms.github_copilot.common_utils import (
     GetAccessTokenError,
@@ -584,6 +585,82 @@ def test_x_initiator_header_system_only_messages():
     )
 
     assert headers["X-Initiator"] == "user"
+
+    for model in ("gemini-3.7-flash", "gemini-3.8-flash"):
+        assert "reasoning_effort" in config.get_supported_openai_params(model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_gemini_reasoning_final_http_body(respx_mock, monkeypatch, is_async, stream):
+    monkeypatch.setattr(Authenticator, "get_api_key", lambda self: "gh.test-key")
+    monkeypatch.setattr(Authenticator, "get_api_base", lambda self: None)
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    api_base = "https://copilot.test"
+    if stream:
+        response = httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,'
+                '"model":"gemini-3.8-flash","choices":[{"index":0,"delta":{"content":"ok"},'
+                '"finish_reason":null}]}\n\n'
+                'data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1,'
+                '"model":"gemini-3.8-flash","choices":[{"index":0,"delta":{},'
+                '"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+            ),
+        )
+    else:
+        response = httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gemini-3.8-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+    respx_mock.post(f"{api_base}/chat/completions").mock(return_value=response)
+
+    kwargs = {
+        "model": "github_copilot/gemini-3.8-flash",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "api_base": api_base,
+        "reasoning_effort": {"effort": "high", "summary": "detailed"},
+        "extra_body": {
+            "extra_body": {
+                "google": {
+                    "thinking_config": {"thinking_budget": 123},
+                    "safety_settings": [{"category": "test"}],
+                }
+            }
+        },
+        "stream": stream,
+    }
+    if is_async:
+        result = await acompletion(**kwargs)
+        if stream:
+            _ = [chunk async for chunk in result]
+    else:
+        result = completion(**kwargs)
+        if stream:
+            _ = list(result)
+
+    body = json.loads(respx_mock.calls[0].request.content)
+    assert body.get("reasoning_effort") == "high", body
+    assert body["extra_body"]["google"] == {
+        "thinking_config": {"thinking_budget": 123, "include_thoughts": True},
+        "safety_settings": [{"category": "test"}],
+    }
 
 
 def test_copilot_vision_request_header_with_image():

@@ -230,6 +230,9 @@ class GithubCopilotConfig(OpenAIConfig):
             allowed_openai_params=allowed_openai_params,
         )
 
+        if "gemini" in model.lower() and "reasoning_effort" in non_default_params:
+            result["reasoning_effort"] = non_default_params["reasoning_effort"]
+
         # ── Convert thinking → reasoning_effort (all models) ──
         # Copilot's chat/completions only recognises reasoning_effort — even for
         # Claude models. Convert thinking → reasoning_effort for all families.
@@ -303,6 +306,63 @@ class GithubCopilotConfig(OpenAIConfig):
 
         return result
 
+    def transform_request(
+        self,
+        model: str,
+        messages: list[AllMessageValues],
+        optional_params: dict,
+        litellm_params: dict,
+        headers: dict,
+    ) -> dict:
+        request: Final = super().transform_request(
+            model=model,
+            messages=messages,
+            optional_params=optional_params,
+            litellm_params=litellm_params,
+            headers=headers,
+        )
+        if "gemini" not in model.lower():
+            return request
+
+        reasoning: Final = request.get("reasoning_effort")
+        summary: Final = reasoning.get("summary") if isinstance(reasoning, dict) else None
+        effort: Final = reasoning.get("effort") if isinstance(reasoning, dict) else reasoning
+        if isinstance(reasoning, dict):
+            if effort is None:
+                request.pop("reasoning_effort", None)
+            else:
+                request["reasoning_effort"] = effort
+
+        extra_body: Final = request.get("extra_body")
+        provider_body: Final = extra_body.get("extra_body") if isinstance(extra_body, dict) else None
+        google: Final = provider_body.get("google") if isinstance(provider_body, dict) else None
+        thinking_config: Final = google.get("thinking_config") if isinstance(google, dict) else None
+        if isinstance(thinking_config, dict) and "include_thoughts" in thinking_config:
+            return request
+
+        summary_requested: Final = summary in ("auto", "concise", "detailed")
+        reasoning_enabled: Final = effort is not None and effort not in ("none", "disable", "disabled")
+        from litellm.llms.anthropic.messages.utils import (
+            is_reasoning_auto_summary_enabled,
+        )
+
+        auto_summary_requested: Final = (
+            reasoning_enabled and not summary_requested and is_reasoning_auto_summary_enabled()
+        )
+        if not summary_requested and not auto_summary_requested:
+            return request
+
+        copied_extra_body: Final = dict(extra_body) if isinstance(extra_body, dict) else {}
+        copied_provider_body: Final = dict(provider_body) if isinstance(provider_body, dict) else {}
+        copied_google: Final = dict(google) if isinstance(google, dict) else {}
+        copied_thinking_config: Final = dict(thinking_config) if isinstance(thinking_config, dict) else {}
+        copied_thinking_config["include_thoughts"] = True
+        copied_google["thinking_config"] = copied_thinking_config
+        copied_provider_body["google"] = copied_google
+        copied_extra_body["extra_body"] = copied_provider_body
+        request["extra_body"] = copied_extra_body
+        return request
+
     @staticmethod
     def _normalize_claude_model_name(model: str) -> str:
         """
@@ -342,6 +402,10 @@ class GithubCopilotConfig(OpenAIConfig):
                     base_params.append("reasoning_effort")
             if "context_management" not in base_params:
                 base_params.append("context_management")
+
+        elif "gemini" in model.lower():
+            if "reasoning_effort" not in base_params:
+                base_params.append("reasoning_effort")
 
         elif model.lower().startswith(("gpt-", "o1", "o3", "o4")):
             if "context_management" not in base_params:
