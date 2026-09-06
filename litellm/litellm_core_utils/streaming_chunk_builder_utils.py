@@ -430,6 +430,18 @@ def apply_grounding_request_counts(
 _ChunkT = TypeVar("_ChunkT")
 
 
+def select_stream_total_tokens(
+    chunks: Sequence[_UsageBearingChunk | ModelResponse | ModelResponseStream],
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> int:
+    aggregate_total: Final = prompt_tokens + completion_tokens
+    for chunk in reversed(chunks):
+        usage: Final = ChunkProcessor.extract_usage_chunk(chunk)
+        if usage is not None and usage.prompt_tokens == prompt_tokens and usage.completion_tokens == completion_tokens:
+            return max(usage.total_tokens or 0, aggregate_total)
+    return aggregate_total
 class ChunkProcessor:
     def __init__(self, chunks: list, messages: Sequence[object] | None = None):
         self.chunks = self._sort_chunks(chunks)
@@ -1379,7 +1391,11 @@ class ChunkProcessor:
                 + (reasoning_tokens or 0)
             )
         )
-        returned_usage.total_tokens = returned_usage.prompt_tokens + returned_usage.completion_tokens
+        returned_usage.total_tokens = select_stream_total_tokens(
+            chunks,
+            prompt_tokens=returned_usage.prompt_tokens,
+            completion_tokens=returned_usage.completion_tokens,
+        )
 
         if cache_creation_input_tokens is not None:
             returned_usage._cache_creation_input_tokens = cache_creation_input_tokens

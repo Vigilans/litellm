@@ -8059,6 +8059,102 @@ def test_openai_custom_tool_call_stream_deltas_survive_conversion(logging_obj: L
     assert "tool_calls" in finish_reasons
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("summary", [False, True])
+@pytest.mark.parametrize("usage_only", [False, True])
+@pytest.mark.parametrize("nested_reasoning, tool_call", [(None, False), (7, False), (0, False), (None, True)])
+async def test_openai_reasoning_text_and_usage_survive_stream(
+    logging_obj, sync, summary, usage_only, nested_reasoning, tool_call
+):
+    from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+
+    deltas = ([{"reasoning_text": "TH"}, {"reasoning_text": "INK"}] if summary else []) + [{"content": "OK"}]
+    if tool_call:
+        deltas.append(
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_lookup",
+                        "type": "function",
+                        "function": {
+                            "name": "lookup",
+                            "arguments": "{}",
+                        },
+                    }
+                ]
+            }
+        )
+    sdk_chunks = [
+        ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-reasoning",
+                "created": 1,
+                "model": "gemini-3.7-flash",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            }
+        )
+        for delta in deltas
+    ]
+    sdk_chunks.append(
+        ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-reasoning",
+                "created": 1,
+                "model": "gemini-3.7-flash",
+                "object": "chat.completion.chunk",
+                "choices": [] if usage_only else [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 2,
+                    "reasoning_tokens": 20,
+                    "total_tokens": 32,
+                    "prompt_tokens_details": {"cached_tokens": 4},
+                    **(
+                        {
+                            "completion_tokens_details": {
+                                "reasoning_tokens": nested_reasoning,
+                                "accepted_prediction_tokens": 1,
+                            }
+                        }
+                        if nested_reasoning is not None
+                        else {}
+                    ),
+                },
+            }
+        )
+    )
+    wrapper = CustomStreamWrapper(
+        completion_stream=ModelResponseListIterator(sdk_chunks),
+        model="gemini-3.7-flash",
+        custom_llm_provider="github_copilot",
+        logging_obj=logging_obj,
+        stream_options={"include_usage": True},
+    )
+    emitted = list(wrapper) if sync else [chunk async for chunk in wrapper]
+    reasoning = "".join(
+        getattr(choice.delta, "reasoning_content", "") or "" for chunk in emitted for choice in chunk.choices
+    )
+    assert reasoning == ("THINK" if summary else "")
+    assert "".join(choice.delta.content or "" for chunk in emitted for choice in chunk.choices) == "OK"
+    final_usage = [chunk.usage for chunk in emitted if getattr(chunk, "usage", None) is not None][-1]
+    assert (final_usage.prompt_tokens, final_usage.completion_tokens, final_usage.total_tokens) == (10, 2, 32)
+    expected_reasoning = nested_reasoning if nested_reasoning is not None else 20
+    assert final_usage.completion_tokens_details.reasoning_tokens == expected_reasoning
+    assert final_usage.prompt_tokens_details.cached_tokens == 4
+    if nested_reasoning is not None:
+        assert final_usage.completion_tokens_details.accepted_prediction_tokens == 1
+    assembled = litellm.stream_chunk_builder(emitted)
+    assert assembled.usage.total_tokens == 32
+    assert assembled.usage.completion_tokens == 2
+    assert assembled.usage.completion_tokens_details.reasoning_tokens == expected_reasoning
+    if tool_call:
+        assert assembled.choices[0].message.tool_calls[0].function.name == "lookup"
+        assert assembled.choices[0].message.tool_calls[0].function.arguments == "{}"
+
+
 def test_sync_completion_never_stamps_correlation_context(monkeypatch):
     """wrapper() (the sync entry point) does not participate in
     request_correlation_in_logs at all: Logging.__init__() is called with

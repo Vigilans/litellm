@@ -2385,6 +2385,8 @@ class CustomStreamWrapper:
                         set_extra_attribute(model_response, "service_tier", served_tier)
             elif isinstance(chunk_usage, BaseModel):
                 model_response.usage = Usage(**_keyword_fields(chunk_usage.model_dump()))
+            elif isinstance(chunk_usage, dict):
+                model_response.usage = _usage_from_payload(chunk_usage)
 
             ## RETURN ARG
             if isinstance(chunk, ModelResponseStream) and chunk.provider_specific_fields:
@@ -3756,6 +3758,7 @@ def calculate_total_usage(chunks: Sequence[ModelResponse | ModelResponseStream])
     from litellm.litellm_core_utils.streaming_chunk_builder_utils import (
         attach_cache_creation_token_details,
         capture_cache_creation_token_details,
+        select_stream_total_tokens,
     )
 
     prompt_tokens: int = 0
@@ -3789,7 +3792,9 @@ def calculate_total_usage(chunks: Sequence[ModelResponse | ModelResponseStream])
     returned_usage_chunk: Final = Usage(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
-        total_tokens=prompt_tokens + completion_tokens,
+        total_tokens=select_stream_total_tokens(
+            chunks, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens
+        ),
         prompt_tokens_details=attach_cache_creation_token_details(prompt_tokens_details, cache_creation_token_details),
         completion_tokens_details=completion_tokens_details,
     )
