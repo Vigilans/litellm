@@ -8266,6 +8266,116 @@ def test_forwarded_traceparent_shows_in_the_logged_request_body(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "path, metadata_variable_name, data, authorization, expected_id",
+    [
+        pytest.param(path, metadata_name, data, authorization, expected_id, id=f"{path}-{case}")
+        for path, metadata_name, data in [
+            ("/v1/chat/completions", "metadata", {"messages": [{"role": "user", "content": "hi"}]}),
+            ("/v1/responses", "litellm_metadata", {"input": "hi"}),
+            ("/v1/messages", "litellm_metadata", {"messages": [{"role": "user", "content": "hi"}]}),
+        ]
+        for authorization, expected_id, case in [
+            ("Bearer sk-ant-oat-fake-routing-sentinel", "authorization-route", "match"),
+            ("Bearer ordinary-api-key", "default-route", "nonmatch"),
+            (None, "default-route", "missing"),
+        ]
+    ],
+)
+async def test_preprocessed_authorization_routes_by_tag_regex_without_leaking(
+    path, metadata_variable_name, data, authorization, expected_id, caplog
+):
+    from litellm.router import Router
+    from litellm.router_strategy.tag_based_routing import get_deployments_for_tag
+
+    token_sentinel = "sk-ant-oat-fake-routing-sentinel"
+    forged = "Bearer sk-ant-oat-fake-routing-forged"
+    headers = {
+        "Content-Type": "application/json",
+        "x-litellm-api-key": "Bearer gateway-key",
+    }
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    request_mock = _make_request_mock(
+        path,
+        headers,
+    )
+    request_data = {
+        "model": "test-model",
+        **data,
+        "secret_fields": {"raw_headers": {"Authorization": forged}},
+        metadata_variable_name: {"Authorization": forged, "headers": {"Authorization": forged}},
+    }
+    caplog.set_level(logging.DEBUG, logger="LiteLLM Proxy")
+    caplog.set_level(logging.DEBUG, logger="LiteLLM")
+    updated = await add_litellm_data_to_request(
+        data=request_data,
+        request=request_mock,
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={},
+        version="test-version",
+    )
+    authorization_deployment = {
+        "model_name": "test-model",
+        "litellm_params": {
+            "model": "openai/test-model",
+            "api_key": "fake",
+            "tag_regex": [r"^Authorization: Bearer sk-ant-oat-fake-routing-.+$"],
+        },
+        "model_info": {"id": "authorization-route"},
+    }
+    default_deployment = {
+        "model_name": "test-model",
+        "litellm_params": {"model": "openai/default-model", "api_key": "fake", "tags": ["default"]},
+        "model_info": {"id": "default-route"},
+    }
+    deployments = [authorization_deployment, default_deployment]
+    ctx = Router(model_list=[], enable_tag_filtering=True, tag_filtering_match_any=True)._core_ctx
+    before_routing = json.dumps(
+        {
+            "metadata": updated.get("metadata"),
+            "litellm_metadata": updated.get("litellm_metadata"),
+            "proxy_server_request": updated["proxy_server_request"],
+        },
+        default=repr,
+    )
+
+    result = await get_deployments_for_tag(
+        ctx=ctx,
+        model="test-model",
+        healthy_deployments=deployments,
+        request_deployments=deployments,
+        request_kwargs=updated,
+        metadata_variable_name=metadata_variable_name,
+    )
+
+    assert [deployment["model_info"]["id"] for deployment in result] == [expected_id]
+    if expected_id == "authorization-route":
+        assert updated[metadata_variable_name]["tag_routing"]["matched_value"] == (
+            authorization_deployment["litellm_params"]["tag_regex"][0]
+        )
+        assert "tag routing match" in caplog.text
+    assert token_sentinel not in caplog.text
+    assert token_sentinel not in before_routing
+    assert token_sentinel not in json.dumps(
+        {
+            "metadata": updated.get("metadata"),
+            "litellm_metadata": updated.get("litellm_metadata"),
+            "proxy_server_request": updated["proxy_server_request"],
+        },
+        default=repr,
+    )
+    if authorization is not None:
+        assert updated["secret_fields"]["raw_headers"]["Authorization"] == authorization
+    else:
+        assert "Authorization" not in updated["secret_fields"]["raw_headers"]
+    assert token_sentinel not in str(updated["secret_fields"]["raw_headers"])
+    assert token_sentinel not in repr(updated["secret_fields"]["raw_headers"])
+    assert updated["secret_fields"]["raw_headers"].get("Authorization") != forged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "user_agent, request_drop_params, operator_settings, expected_drop_params",
     [
         ("claude-cli/2.0.69 (external, cli)", None, {}, True),

@@ -610,10 +610,21 @@ async def get_deployments_for_tag(
         match_any: Final = ctx.settings().tag_filtering_match_any
         routing_prefix: Final = ctx.settings().tag_routing_prefix or ""
 
-        # Build header strings for regex matching from what the proxy already stores.
-        # Currently we match against User-Agent; format matches "^User-Agent: claude-code/..."
         user_agent: Final = metadata.get("user_agent", "")
-        header_strings: Final[list[str]] = [f"User-Agent: {user_agent}"] if user_agent else []
+        secret_fields: Final[Mapping[str, Mapping[str, str]] | None] = request_kwargs.get("secret_fields")
+        raw_headers: Final[Mapping[str, str]] = secret_fields.get("raw_headers", {}) if secret_fields else {}
+        authorization: Final = next(
+            (value for name, value in raw_headers.items() if name.lower() == "authorization" and value),
+            "",
+        )
+        header_strings: Final[tuple[str, ...]] = tuple(
+            header_string
+            for header_string in (
+                f"User-Agent: {user_agent}" if user_agent else "",
+                f"Authorization: {authorization}" if authorization else "",
+            )
+            if header_string
+        )
 
         # A tag_routing_prefix-marked tag is stripped before matching -- everything
         # downstream (_split_tags, deployment matching) works off the unprefixed

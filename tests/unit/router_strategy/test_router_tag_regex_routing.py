@@ -103,6 +103,17 @@ REGULAR_DEPLOYMENT = {
 
 ALL_DEPLOYMENTS = [CLAUDE_CODE_DEPLOYMENT, REGULAR_DEPLOYMENT]
 
+AUTHORIZATION_PATTERN = r"^Authorization: Bearer generic-routing-.+$"
+AUTHORIZATION_DEPLOYMENT = {
+    "model_name": "claude-sonnet",
+    "litellm_params": {
+        "model": "openai/authorization-deployment",
+        "api_key": "fake",
+        "tag_regex": [AUTHORIZATION_PATTERN],
+    },
+    "model_info": {"id": "authorization-deployment"},
+}
+
 
 def _make_routing_ctx(enable_tag_filtering=True, match_any=True) -> RoutingContext:
     """The candidates come in as healthy_deployments, so the router itself configures none."""
@@ -152,6 +163,151 @@ async def test_no_ua_routes_to_default_deployment():
     )
     assert len(result) == 1
     assert result[0]["model_info"]["id"] == "regular-deployment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header_name", ["Authorization", "authorization", "AUTHORIZATION"])
+async def test_authorization_routes_without_user_agent_case_insensitively(header_name):
+    metadata: dict = {}
+    deployments = [AUTHORIZATION_DEPLOYMENT, REGULAR_DEPLOYMENT]
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(),
+        model="claude-sonnet",
+        healthy_deployments=deployments,
+        request_deployments=deployments,
+        request_kwargs={
+            "metadata": metadata,
+            "secret_fields": {"raw_headers": {header_name: "Bearer generic-routing-token"}},
+        },
+    )
+
+    assert [deployment["model_info"]["id"] for deployment in result] == ["authorization-deployment"]
+    assert metadata["tag_routing"]["matched_value"] == AUTHORIZATION_PATTERN
+    assert "Bearer generic-routing-token" not in repr(metadata)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_headers",
+    [
+        {},
+        {"Authorization": ""},
+        {"Authorization": "Bearer ordinary-api-key"},
+        {"x-litellm-api-key": "Bearer gateway-key"},
+    ],
+)
+async def test_nonmatching_or_missing_authorization_uses_default(raw_headers):
+    deployments = [AUTHORIZATION_DEPLOYMENT, REGULAR_DEPLOYMENT]
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(),
+        model="claude-sonnet",
+        healthy_deployments=deployments,
+        request_deployments=deployments,
+        request_kwargs={"metadata": {}, "secret_fields": {"raw_headers": raw_headers}},
+    )
+
+    assert [deployment["model_info"]["id"] for deployment in result] == ["regular-deployment"]
+
+
+@pytest.mark.asyncio
+async def test_authorization_is_not_sourced_from_metadata_or_body_fields():
+    forged_authorization = "Bearer generic-routing-token"
+    deployments = [AUTHORIZATION_DEPLOYMENT, REGULAR_DEPLOYMENT]
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(),
+        model="claude-sonnet",
+        healthy_deployments=deployments,
+        request_deployments=deployments,
+        request_kwargs={
+            "metadata": {"Authorization": forged_authorization, "headers": {"Authorization": forged_authorization}},
+            "Authorization": forged_authorization,
+        },
+    )
+
+    assert [deployment["model_info"]["id"] for deployment in result] == ["regular-deployment"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "patterns, expected_pattern",
+    [
+        ([r"^User-Agent: claude-code\/", AUTHORIZATION_PATTERN], r"^User-Agent: claude-code\/"),
+        ([AUTHORIZATION_PATTERN, r"^User-Agent: claude-code\/"], AUTHORIZATION_PATTERN),
+    ],
+)
+async def test_first_matching_pattern_wins_across_user_agent_and_authorization(patterns, expected_pattern):
+    both_deployment = {
+        "model_name": "claude-sonnet",
+        "litellm_params": {
+            "model": "openai/both-regex-deployment",
+            "api_key": "fake",
+            "tag_regex": patterns,
+        },
+        "model_info": {"id": "both-regex-deployment"},
+    }
+    metadata: dict = {"user_agent": "claude-code/1.0"}
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(),
+        model="claude-sonnet",
+        healthy_deployments=[both_deployment],
+        request_deployments=[both_deployment],
+        request_kwargs={
+            "metadata": metadata,
+            "secret_fields": {"raw_headers": {"Authorization": "Bearer generic-routing-token"}},
+        },
+    )
+
+    assert result == [both_deployment]
+    assert metadata["tag_routing"]["matched_value"] == expected_pattern
+
+
+@pytest.mark.asyncio
+async def test_authorization_matches_as_or_fallback_after_nonmatching_user_agent():
+    both_deployment = {
+        **AUTHORIZATION_DEPLOYMENT,
+        "litellm_params": {
+            **AUTHORIZATION_DEPLOYMENT["litellm_params"],
+            "tag_regex": [r"^User-Agent: claude-code\/", AUTHORIZATION_PATTERN],
+        },
+    }
+    metadata: dict = {"user_agent": "Mozilla/5.0"}
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(),
+        model="claude-sonnet",
+        healthy_deployments=[both_deployment],
+        request_deployments=[both_deployment],
+        request_kwargs={
+            "metadata": metadata,
+            "secret_fields": {"raw_headers": {"Authorization": "Bearer generic-routing-token"}},
+        },
+    )
+
+    assert result == [both_deployment]
+    assert metadata["tag_routing"]["matched_value"] == AUTHORIZATION_PATTERN
+
+
+@pytest.mark.asyncio
+async def test_authorization_regex_does_not_override_strict_tag_failure():
+    strict_deployment = {
+        **AUTHORIZATION_DEPLOYMENT,
+        "litellm_params": {
+            **AUTHORIZATION_DEPLOYMENT["litellm_params"],
+            "tags": ["premium"],
+        },
+    }
+    deployments = [strict_deployment, REGULAR_DEPLOYMENT]
+    result = await get_deployments_for_tag(
+        ctx=_make_routing_ctx(match_any=False),
+        model="claude-sonnet",
+        healthy_deployments=deployments,
+        request_deployments=deployments,
+        request_kwargs={
+            "metadata": {"tags": ["vip"]},
+            "secret_fields": {"raw_headers": {"Authorization": "Bearer generic-routing-token"}},
+        },
+    )
+
+    assert strict_deployment not in result
 
 
 @pytest.mark.asyncio
