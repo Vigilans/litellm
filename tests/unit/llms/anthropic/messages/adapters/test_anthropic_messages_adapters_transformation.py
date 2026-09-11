@@ -6843,7 +6843,7 @@ async def test_openai_thinking_on_the_chat_adapter_replays_the_reasoning_its_res
 
 
 _CHAT_ONLY_HOST: Final = "https://chat-only-thinking.example"
-_CHAT_ONLY_MODEL: Final = "openai/deepseek-flash"
+_CHAT_ONLY_MODEL: Final = "openai/gemini-2.5-flash"
 _UNLISTED_MODEL: Final = "openai/house-thinker"
 
 
@@ -6868,7 +6868,7 @@ _UNLISTED_MODEL: Final = "openai/house-thinker"
         pytest.param(
             _UNLISTED_MODEL,
             _CHAT_ONLY_HOST,
-            {"mode": "chat", "base_model": "deepseek-flash"},
+            {"mode": "chat", "base_model": "gemini-2.5-flash"},
             "chat/completions",
             id="unlisted_name_with_another_providers_base_model_pinned_to_chat",
         ),
