@@ -364,6 +364,46 @@ def test_unknown_voice_key_error_stays_bounded_for_large_voice_objects():
     assert len(excinfo.value.message) < 1500
 
 
+@pytest.mark.parametrize("endpoint", ["completion", "responses"])
+def test_gemini_accepts_and_ignores_prompt_cache_key(endpoint, monkeypatch):
+    monkeypatch.setattr(litellm, "drop_params", False)
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"index": 0, "content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}
+                ],
+                "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+                "modelVersion": "gemini-3.8-flash",
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        params = {
+            "model": "gemini/gemini-flash-latest",
+            "api_key": "test",
+            "prompt_cache_key": "test-cache-key",
+            "drop_params": False,
+            "client": HTTPHandler(client=client),
+        }
+        params.update(
+            {"messages": [{"role": "user", "content": "hi"}]} if endpoint == "completion" else {"input": "hi"}
+        )
+        response = getattr(litellm, endpoint)(**params)
+        text = response.choices[0].message.content if endpoint == "completion" else response.output[0].content[0].text
+        assert text == "ok"
+        with pytest.raises(litellm.UnsupportedParamsError):
+            getattr(litellm, endpoint)(**params, logit_bias={"1": 1})
+
+    assert len(requests) == 1
+    assert requests[0]["contents"][0]["parts"] == [{"text": "hi"}]
+    assert "prompt_cache_key" not in json.dumps(requests[0])
+
+
 def test_top_logprobs():
     non_default_params = {
         "top_logprobs": 2,

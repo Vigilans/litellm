@@ -121,6 +121,7 @@ class GoogleAIStudioGeminiConfig(VertexGeminiConfig):
             "web_search_options",
             "include_server_side_tool_invocations",
             "service_tier",
+            "prompt_cache_key",
         ]
         if supports_reasoning(model, custom_llm_provider="gemini") or gemini_row_flag(
             model, "gemini_uses_thinking_level", custom_llm_provider="gemini"
