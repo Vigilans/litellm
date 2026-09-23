@@ -1561,7 +1561,7 @@ def test_translate_anthropic_to_openai_sets_prompt_cache_key_for_vertex_maas_mod
 @pytest.mark.parametrize(
     "model, custom_llm_provider",
     [
-        ("gemini/gemini-2.5-pro", "gemini"),
+        # Gemini accepts prompt_cache_key and drops it while mapping params, so it is forwarded.
         ("vertex_ai/gemini-2.5-pro", "vertex_ai"),
         ("vertex_ai/gemma/gemma-2-2b-it", "vertex_ai"),
         ("vertex_ai/openai/mg-endpoint-lit8592", "vertex_ai"),

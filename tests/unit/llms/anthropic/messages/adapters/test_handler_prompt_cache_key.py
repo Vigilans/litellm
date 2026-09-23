@@ -45,7 +45,7 @@ def test_prepare_completion_kwargs_prefers_explicit_prompt_cache_key_over_derive
 @pytest.mark.parametrize(
     "model, extra_kwargs",
     [
-        ("gemini/gemini-2.5-pro", {"custom_llm_provider": "gemini"}),
+        # Gemini accepts prompt_cache_key and drops it while mapping params, so it is forwarded.
         ("openai/gpt-5.6-luna", {}),
     ],
 )

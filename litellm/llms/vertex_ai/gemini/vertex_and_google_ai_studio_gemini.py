@@ -2618,6 +2618,8 @@ class VertexGeminiConfig(VertexAIBaseConfig, BaseConfig):
                 # often send parallel_tool_calls=false by default.
                 if not (value is False and num_tools > 1):
                     optional_params["parallel_tool_calls"] = value
+            elif param == "prompt_cache_key":
+                continue
             elif param == "seed":
                 optional_params["seed"] = value
             elif param == "reasoning_effort":
