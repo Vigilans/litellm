@@ -10,14 +10,100 @@ import json
 from copy import deepcopy
 from typing import Final, cast
 
+import httpx
 import pytest
+from pydantic import TypeAdapter
 
+import litellm
 from litellm.exceptions import BadRequestError
 from litellm.litellm_core_utils.prompt_templates.factory import convert_to_anthropic_tool_result
+from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from litellm.responses.litellm_completion_transformation.transformation import (
     LiteLLMCompletionResponsesConfig,
 )
 from litellm.types.llms.openai import ChatCompletionToolMessage
+
+
+@pytest.mark.parametrize("output_type", ["function_call_output", "custom_tool_call_output"])
+@pytest.mark.parametrize("with_text", [False, True])
+@pytest.mark.parametrize(
+    "audio",
+    [
+        {"type": "input_audio", "input_audio": {"data": "YXVkaW8=", "format": "wav"}},
+        {"type": "input_audio", "audio_url": "data:audio/wav;base64,YXVkaW8="},
+    ],
+)
+def test_tool_output_audio_preserved(output_type, with_text, audio):
+    text = [{"type": "input_text", "text": "recording"}] if with_text else []
+    result = LiteLLMCompletionResponsesConfig._transform_responses_api_tool_call_output_to_chat_completion_message(
+        {"type": output_type, "call_id": "call_audio", "output": [*text, audio, *text]}
+    )
+    expected_text = [{"type": "text", "text": "recording"}] if with_text else []
+    expected = {
+        "role": "tool",
+        "tool_call_id": "call_audio",
+        "content": [
+            *expected_text,
+            {"type": "input_audio", "input_audio": {"data": "YXVkaW8=", "format": "wav"}},
+            *expected_text,
+        ],
+    }
+    assert result == [expected]
+    validated = TypeAdapter(ChatCompletionToolMessage).validate_python(result[0])
+    assert list(validated["content"]) == expected["content"]
+
+
+@pytest.mark.parametrize("source", ["user", "function", "custom_tool"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_responses_audio_reaches_gemini_http_request(source, stream):
+    requests = []
+    upstream = {
+        "candidates": [
+            {"index": 0, "content": {"role": "model", "parts": [{"text": "heard"}]}, "finishReason": "STOP"}
+        ],
+        "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 1, "totalTokenCount": 5},
+        "modelVersion": "gemini-3.8-flash",
+    }
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        if stream:
+            return httpx.Response(
+                200, text=f"data: {json.dumps(upstream)}\n\n", headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=upstream)
+
+    audio = {"type": "input_audio", "audio_url": "data:audio/wav;base64,YXVkaW8="}
+    content = [{"type": "input_text", "text": "recording"}, audio]
+    input_items = [{"role": "user", "content": content}]
+    if source != "user":
+        call = {"type": f"{source}_call", "name": "read_audio", "call_id": "call_audio"}
+        call.update({"arguments": "{}"} if source == "function" else {"input": "audio()"})
+        input_items = [
+            {"role": "user", "content": "Read the recording"},
+            call,
+            {"type": f"{source}_call_output", "call_id": "call_audio", "output": content},
+        ]
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        response = litellm.responses(
+            model="gemini/gemini-3.8-flash",
+            api_key="test",
+            input=input_items,
+            stream=stream,
+            client=HTTPHandler(client=client),
+        )
+        if stream:
+            response = next(event.response for event in response if event.type == "response.completed")
+        assert response.output[0].content[0].text == "heard"
+
+    assert len(requests) == 1
+    parts = requests[0]["contents"][-1]["parts"]
+    if source != "user":
+        assert parts[0]["function_response"]["name"] == "read_audio"
+        parts = parts[0]["function_response"]["parts"]
+    assert [part["inline_data"] for part in parts if "inline_data" in part] == [
+        {"data": "YXVkaW8=", "mime_type": "audio/wav"}
+    ]
 
 
 def _normalize_media_content(kind: str, parts: list[dict[str, object]]) -> object:

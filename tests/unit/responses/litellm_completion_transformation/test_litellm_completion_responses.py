@@ -1984,6 +1984,57 @@ class TestToolChoiceTransformation:
 class TestContentTypeTransformation:
     """Test content type transformation from Responses API to Chat Completion format"""
 
+    @pytest.mark.parametrize(
+        "audio, audio_format",
+        [
+            ({"input_audio": {"data": "YXVkaW8=", "format": "wav"}}, "wav"),
+            ({"input_audio": {"data": "YXVkaW8=", "format": "mp3"}}, "mp3"),
+            ({"audio_url": "data:audio/wav;base64,YXVkaW8="}, "wav"),
+            ({"audio_url": "data:audio/mpeg;base64,YXVkaW8="}, "mp3"),
+            ({"audio_url": "data:audio/mp4;base64,YXVkaW8="}, "mp4"),
+            ({"audio_url": "data:audio/webm;base64,YXVkaW8="}, "webm"),
+            ({"audio_url": "data:audio/ogg;base64,YXVkaW8="}, "ogg"),
+        ],
+    )
+    def test_input_audio_preserved_between_text_blocks(self, audio, audio_format):
+        from copy import deepcopy
+
+        content = [
+            {"type": "input_text", "text": "before"},
+            {"type": "input_audio", **audio},
+            {"type": "input_text", "text": "after"},
+        ]
+        original = deepcopy(content)
+        result = LiteLLMCompletionResponsesConfig._transform_responses_api_content_to_chat_completion_content(content)
+
+        assert result == [
+            {"type": "text", "text": "before"},
+            {"type": "input_audio", "input_audio": {"data": "YXVkaW8=", "format": audio_format}},
+            {"type": "text", "text": "after"},
+        ]
+        assert content == original
+
+    @pytest.mark.parametrize(
+        "audio",
+        [
+            {},
+            {"audio_url": "https://example.com/audio.wav"},
+            {"audio_url": "data:image/png;base64,YXVkaW8="},
+            {"input_audio": {"data": "YXVkaW8="}},
+            {"input_audio": {"format": "wav"}},
+        ],
+    )
+    def test_invalid_input_audio_raises(self, audio):
+        import litellm
+
+        with pytest.raises(litellm.BadRequestError) as exc:
+            litellm.responses(
+                model="gemini/gemini-3.8-flash",
+                api_key="test",
+                input=[{"role": "user", "content": [{"type": "input_audio", **audio}]}],
+            )
+        assert exc.value.status_code == 400
+
     def test_tool_result_content_type_transformed_to_text(self):
         """
         Test that 'tool_result' content type is transformed to 'text'.

@@ -429,6 +429,19 @@ def _validate_responses_media_keeping_slices(
 def _responses_audio_part(item: Mapping[str, object]) -> ChatCompletionAudioObject:
     audio: Final = as_str_mapping(item.get("input_audio"))
     if audio is None:
+        audio_url: Final = item.get("audio_url")
+        match: Final = (
+            re.fullmatch(r"data:audio/([^;,]+);base64,(.+)", audio_url, re.DOTALL)
+            if isinstance(audio_url, str)
+            else None
+        )
+        if match is not None:
+            normalized: Final[dict[str, object]] = {
+                **{key: value for key, value in item.items() if key != "audio_url"},
+                "type": "input_audio",
+                "input_audio": {"data": match[2], "format": "mp3" if match[1] == "mpeg" else match[1]},
+            }
+            return _validate_responses_media_keeping_slices(_AUDIO_PART_ADAPTER, normalized)
         return _validate_responses_media(_AUDIO_PART_ADAPTER, item)
     part: Final = _validate_responses_media_keeping_slices(
         _AUDIO_PART_ADAPTER, {**item, "input_audio": _non_slice_fields(audio)}
@@ -504,7 +517,7 @@ def decode_responses_media(item: Mapping[str, object]) -> _ResponsesMediaPart | 
         image: Final = _responses_image_part(item)
         image_url: Final = image["image_url"]
         return image if (image_url if isinstance(image_url, str) else image_url["url"]) else None
-    if kind == "input_audio" and "input_audio" in item:
+    if kind == "input_audio" and ("input_audio" in item or "audio_url" in item):
         return _responses_audio_part(item)
     if kind in ("input_file", "file"):
         nested: Final = item.get("file")
