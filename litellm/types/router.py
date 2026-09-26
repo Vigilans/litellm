@@ -455,6 +455,9 @@ class CredentialLiteLLMParams(LiteLLMBaseModel):
     bucket_name: str | None = None
     allow_legacy_cloud_file_ids: bool | None = None
 
+    ## GITHUB COPILOT ##
+    github_copilot_profile_name: str | None = None
+
     ## AWS BEDROCK / SAGEMAKER ##
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None

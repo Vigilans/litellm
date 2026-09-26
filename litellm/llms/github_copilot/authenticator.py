@@ -2,16 +2,20 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from functools import lru_cache
+from threading import RLock
 from typing import (
     TYPE_CHECKING,
     Final,
     Protocol,
     cast,  # noqa: TID251  # pins untyped clients and caches to local Protocols
 )
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import ConfigDict, TypeAdapter, with_config
@@ -35,7 +39,34 @@ if TYPE_CHECKING:
 # Constants (default values — overridable via environment variables at call time)
 DEFAULT_GITHUB_DEVICE_CODE_URL: Final = "https://github.com/login/device/code"
 DEFAULT_GITHUB_ACCESS_TOKEN_URL: Final = "https://github.com/login/oauth/access_token"
-DEFAULT_GITHUB_COPILOT_USER_URL: Final = "https://api.github.com/copilot_internal/user"
+DEFAULT_GITHUB_API_BASE: Final = "https://api.github.com"
+DEFAULT_GITHUB_COPILOT_USER_URL: Final = f"{DEFAULT_GITHUB_API_BASE}/copilot_internal/user"
+_AUTHENTICATOR_LOCK: Final = RLock()
+
+if TYPE_CHECKING:
+    from litellm.types.router import GenericLiteLLMParams
+
+
+def get_profile_name(litellm_params: "Mapping[str, object] | GenericLiteLLMParams | None") -> str | None:
+    if not litellm_params:
+        return None
+    if isinstance(litellm_params, Mapping):
+        profile_name: object = litellm_params.get("github_copilot_profile_name")
+    else:
+        profile_name = getattr(litellm_params, "github_copilot_profile_name", None)
+    return profile_name if isinstance(profile_name, str) else None
+
+
+@lru_cache(maxsize=128)
+def _cached_authenticator(token_dir: str) -> "Authenticator":
+    return Authenticator(token_dir=token_dir)
+
+
+def get_authenticator(profile_name: str | None = None) -> "Authenticator":
+    base_dir: Final = os.getenv("GITHUB_COPILOT_TOKEN_DIR", os.path.expanduser("~/.config/litellm/github_copilot"))
+    token_dir: Final = os.path.abspath(os.path.join(base_dir, profile_name) if profile_name else base_dir)
+    with _AUTHENTICATOR_LOCK:
+        return _cached_authenticator(token_dir)
 
 
 def _read_token_file(path: str) -> str:
@@ -166,10 +197,9 @@ def github_api_headers(
 
 
 class Authenticator:
-    def __init__(self) -> None:
-        """Initialize the GitHub Copilot authenticator with configurable token paths."""
-        # Token storage paths
-        self.token_dir = os.getenv(
+    def __init__(self, token_dir: str | None = None) -> None:
+        self._token_lock = RLock()
+        self.token_dir = token_dir or os.getenv(
             "GITHUB_COPILOT_TOKEN_DIR",
             os.path.expanduser("~/.config/litellm/github_copilot"),
         )
@@ -180,6 +210,10 @@ class Authenticator:
         self._ensure_token_dir()
 
     def get_access_token(self) -> str:
+        with self._token_lock:
+            return self._get_access_token()
+
+    def _get_access_token(self) -> str:
         """
         Login to Copilot with retry 3 times.
 
@@ -241,10 +275,48 @@ class Authenticator:
         return self.get_access_token()
 
     def get_api_base(self) -> str | None:
-        """Return the Copilot API endpoint for a stored token without starting device flow."""
-        from .github_host import github_host_endpoints, shared_login_github_host
+        with self._token_lock:
+            return self._get_api_base()
 
-        endpoints: Final = github_host_endpoints(shared_login_github_host())
+    def _profile_github_host(self) -> str:
+        from .github_host import normalized_github_host, shared_login_github_host
+
+        try:
+            host_path: Final = os.path.join(self.token_dir, "github-host")
+            host: Final = normalized_github_host(_read_token_file(host_path).strip())
+            if host is not None:
+                return host
+        except (OSError, ValueError):
+            pass
+
+        try:
+            api_key_path: Final = os.path.join(
+                self.token_dir,
+                os.getenv("GITHUB_COPILOT_API_KEY_FILE", "api-key.json"),
+            )
+            payload: Final = _JSON_OBJECT.validate_python(json.loads(_read_token_file(api_key_path)))
+            advertised: Final = _JSON_OBJECT.validate_python(payload.get("endpoints"))
+            api_base: Final[object] = advertised.get("api")
+            if isinstance(api_base, str):
+                hostname: Final = urlsplit(api_base).hostname or ""
+                enterprise: Final = re.fullmatch(r"copilot-api\.([a-z0-9-]+\.ghe\.com)", hostname)
+                if enterprise is not None:
+                    host_from_cache: Final = normalized_github_host(enterprise[1])
+                    if host_from_cache is not None:
+                        return host_from_cache
+        except (OSError, ValueError):
+            pass
+
+        return shared_login_github_host()
+
+    def _host_endpoints(self) -> "GithubHostEndpoints":
+        from .github_host import github_host_endpoints
+
+        return github_host_endpoints(self._profile_github_host())
+
+    def _get_api_base(self) -> str | None:
+        """Return the Copilot API endpoint for a stored token without starting device flow."""
+        endpoints: Final = self._host_endpoints()
         access_token: Final = self._stored_access_token()
         looked_up: Final = None if access_token is None else _copilot_api_base_for_token(access_token, endpoints)
         if looked_up is not None or endpoints.host == GITHUB_COPILOT_DEFAULT_HOST:
@@ -254,9 +326,7 @@ class Authenticator:
     @asynccontextmanager
     async def apinned_api_base(self) -> AsyncGenerator[None, None]:
         """Look up the Copilot endpoint in a worker thread and pin the outcome to the enclosed call, so the sync provider resolution inside it never does the lookup on the event loop."""
-        from .github_host import github_host_endpoints, shared_login_github_host
-
-        endpoints: Final = github_host_endpoints(shared_login_github_host())
+        endpoints: Final = self._host_endpoints()
         access_token: Final = self._stored_access_token()
         if access_token is None:
             yield
@@ -275,6 +345,14 @@ class Authenticator:
         except (OSError, ValueError):
             return None
         return access_token or None
+
+    def get_github_api_base(self) -> str:
+        hostname: Final = urlsplit(self.get_api_base() or "").hostname or ""
+        enterprise: Final = re.fullmatch(r"copilot-api\.([a-z0-9-]+\.ghe\.com)", hostname)
+        if enterprise is not None:
+            return f"https://api.{enterprise[1]}"
+        host: Final = self._profile_github_host()
+        return DEFAULT_GITHUB_API_BASE if host == GITHUB_COPILOT_DEFAULT_HOST else f"https://api.{host}"
 
     def _ensure_token_dir(self) -> None:
         """Ensure the token directory exists."""

@@ -1,8 +1,10 @@
 import asyncio
+import json
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from typing import Final
 from unittest.mock import MagicMock, patch
 
@@ -11,9 +13,11 @@ import litellm
 import pytest
 import respx
 
+from litellm.llms.github_copilot import authenticator as auth_module
 from litellm.llms.github_copilot.authenticator import Authenticator, github_api_headers
 from litellm.llms.github_copilot.common_utils import GetAccessTokenError, GetDeviceCodeError
 from litellm.llms.github_copilot.per_user_auth import github_copilot_shared_login_api_base
+from litellm.types.router import GenericLiteLLMParams
 
 COPILOT_USER_URL: Final = "https://api.github.com/copilot_internal/user"
 DEVICE_CODE_URL: Final = "https://github.com/login/device/code"
@@ -187,6 +191,134 @@ def test_get_api_base_looks_up_a_ghe_login_on_its_own_tenant(
         assert Authenticator().get_api_base() == GHE_COPILOT_API
 
     assert route.calls.last.request.headers["authorization"] == f"token {token}"
+
+
+def test_concurrent_profile_endpoint_lookup_uses_own_github_token(copilot_token_dir, respx_mock):
+    barrier = Barrier(2)
+
+    def lookup(request: httpx.Request) -> httpx.Response:
+        profile = request.headers["authorization"].removeprefix("token github-")
+        assert profile in ("alpha", "beta")
+        barrier.wait(timeout=5)
+        return httpx.Response(
+            200,
+            json={"endpoints": {"api": f"https://api.{profile}.githubcopilot.com"}},
+        )
+
+    route = respx_mock.get(COPILOT_USER_URL).mock(side_effect=lookup)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        bases = tuple(
+            executor.map(
+                lambda profile: auth_module.get_authenticator(profile).get_api_base(),
+                ("alpha", "beta") * 4,
+            )
+        )
+    assert bases == ("https://api.alpha.githubcopilot.com", "https://api.beta.githubcopilot.com") * 4
+    assert route.call_count == 2
+    assert auth_module.get_authenticator("alpha").get_api_key() == "github-alpha"
+    assert auth_module.get_authenticator("beta").get_api_key() == "github-beta"
+    assert auth_module.get_authenticator().get_api_key() == "github-default"
+
+
+def test_profile_provider_resolution_reads_profile_credentials_and_endpoint(copilot_token_dir, respx_mock):
+    _, _, key, base = litellm.get_llm_provider(
+        "github_copilot/gpt-5.3-codex",
+        litellm_params=GenericLiteLLMParams(github_copilot_profile_name="alpha"),
+    )
+    assert (key, base) == ("github-alpha", "https://api.alpha.githubcopilot.com")
+    assert auth_module.get_authenticator("alpha").get_github_api_base() == "https://api.github.com"
+
+
+@pytest.mark.asyncio
+async def test_mixed_github_com_and_ghe_profiles_resolve_each_tenant_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_module._COPILOT_API_BASE_CACHE.flush_cache()
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(tmp_path))
+    monkeypatch.delenv("GITHUB_COPILOT_ACCESS_TOKEN_URL", raising=False)
+    monkeypatch.delenv("GITHUB_COPILOT_API_KEY_URL", raising=False)
+    monkeypatch.delenv("GITHUB_COPILOT_API_BASE", raising=False)
+
+    emu_dir: Final = tmp_path / "emu"
+    ghe_dir: Final = tmp_path / "ghe"
+    host_dir: Final = tmp_path / "ghe-host"
+    for directory, token in ((emu_dir, "gho_emu"), (ghe_dir, "gho_ghe"), (host_dir, "gho_host")):
+        directory.mkdir()
+        (directory / "access-token").write_text(token)
+    (emu_dir / "api-key.json").write_text(json.dumps({"endpoints": {"api": TENANT_API}}))
+    (ghe_dir / "api-key.json").write_text(json.dumps({"endpoints": {"api": GHE_COPILOT_API}}))
+    (host_dir / "github-host").write_text("octo.ghe.com\n")
+
+    with respx.mock(assert_all_called=True) as router:
+        public_route: Final = router.get(COPILOT_USER_URL).mock(
+            side_effect=lambda req: (
+                httpx.Response(200, json={"endpoints": {"api": TENANT_API}})
+                if req.headers["authorization"] == "token gho_emu"
+                else httpx.Response(401)
+            )
+        )
+        ghe_route: Final = router.get(GHE_COPILOT_USER_URL).mock(
+            side_effect=lambda req: (
+                httpx.Response(200, json={"endpoints": {"api": GHE_COPILOT_API}})
+                if req.headers["authorization"] in ("token gho_ghe", "token gho_host")
+                else httpx.Response(401)
+            )
+        )
+
+        async with github_copilot_shared_login_api_base(
+            {"github_copilot_profile_name": "emu"}, "github_copilot/gpt-4o"
+        ):
+            _, _, emu_key, emu_base = litellm.get_llm_provider(
+                "github_copilot/gpt-4o",
+                litellm_params=GenericLiteLLMParams(github_copilot_profile_name="emu"),
+            )
+
+        async with github_copilot_shared_login_api_base(
+            {"github_copilot_profile_name": "ghe"}, "github_copilot/gpt-4o"
+        ):
+            _, _, ghe_key, ghe_base = litellm.get_llm_provider(
+                "github_copilot/gpt-4o",
+                litellm_params=GenericLiteLLMParams(github_copilot_profile_name="ghe"),
+            )
+
+        async with github_copilot_shared_login_api_base(
+            {"github_copilot_profile_name": "ghe-host"}, "github_copilot/gpt-4o"
+        ):
+            _, _, host_key, host_base = litellm.get_llm_provider(
+                "github_copilot/gpt-4o",
+                litellm_params=GenericLiteLLMParams(github_copilot_profile_name="ghe-host"),
+            )
+
+        assert (emu_key, emu_base) == ("gho_emu", TENANT_API)
+        assert (ghe_key, ghe_base) == ("gho_ghe", GHE_COPILOT_API)
+        assert (host_key, host_base) == ("gho_host", GHE_COPILOT_API)
+        assert auth_module.get_authenticator("emu").get_github_api_base() == "https://api.github.com"
+        assert auth_module.get_authenticator("ghe").get_github_api_base() == "https://api.octo.ghe.com"
+        assert auth_module.get_authenticator("ghe-host").get_github_api_base() == "https://api.octo.ghe.com"
+
+    assert public_route.call_count == 1
+    assert ghe_route.call_count == 2
+
+
+def test_ghe_profile_keeps_tenant_endpoints_when_user_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_module._COPILOT_API_BASE_CACHE.flush_cache()
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(tmp_path))
+    monkeypatch.delenv("GITHUB_COPILOT_ACCESS_TOKEN_URL", raising=False)
+    monkeypatch.delenv("GITHUB_COPILOT_API_KEY_URL", raising=False)
+    monkeypatch.delenv("GITHUB_COPILOT_API_BASE", raising=False)
+
+    ghe_dir: Final = tmp_path / "ghe-fallback"
+    ghe_dir.mkdir()
+    (ghe_dir / "access-token").write_text("gho_ghe_fallback")
+    (ghe_dir / "api-key.json").write_text(json.dumps({"endpoints": {"api": GHE_COPILOT_API}}))
+
+    with respx.mock(assert_all_called=True) as router:
+        router.get(GHE_COPILOT_USER_URL).respond(status_code=503)
+        auth: Final = auth_module.get_authenticator("ghe-fallback")
+        assert auth.get_api_base() == GHE_COPILOT_API
+        assert auth.get_github_api_base() == "https://api.octo.ghe.com"
 
 
 def test_get_api_base_looks_up_again_when_the_login_moves_to_a_ghe_tenant(

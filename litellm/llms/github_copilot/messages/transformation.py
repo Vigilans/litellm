@@ -24,7 +24,7 @@ from litellm.llms.anthropic.messages.native.transformation import (
 from litellm.types.llms.anthropic_messages.anthropic_response import AnthropicMessagesResponse, AnthropicUsage
 from litellm.types.router import GenericLiteLLMParams
 
-from ..authenticator import Authenticator
+from ..authenticator import get_authenticator, get_profile_name
 from ..common_utils import (
     DEFAULT_GITHUB_COPILOT_API_BASE,
     GetAccessTokenError,
@@ -171,7 +171,7 @@ class GithubCopilotAnthropicMessagesConfig(AnthropicMessagesConfig):
 
     def __init__(self) -> None:
         super().__init__()
-        self.authenticator = Authenticator()
+        self.authenticator = get_authenticator()
 
     @property
     def custom_llm_provider(self) -> str | None:
@@ -280,14 +280,11 @@ class GithubCopilotAnthropicMessagesConfig(AnthropicMessagesConfig):
         user_session: Final = require_github_copilot_user_session(
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
-        dynamic_api_base: Final = (
-            user_session.api_base
-            if user_session is not None
-            else (self.authenticator.get_api_base() or DEFAULT_GITHUB_COPILOT_API_BASE)
-        ).rstrip("/")
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         try:
             dynamic_api_key: Final = (
-                user_session.token if user_session is not None else self.authenticator.get_api_key()
+                user_session.token if user_session is not None else authenticator.get_api_key()
             )
         except GetAccessTokenError as e:
             raise AuthenticationError(
@@ -295,6 +292,11 @@ class GithubCopilotAnthropicMessagesConfig(AnthropicMessagesConfig):
                 llm_provider="github_copilot",
                 message=str(e),
             )
+        dynamic_api_base: Final = (
+            user_session.api_base
+            if user_session is not None
+            else (authenticator.get_api_base() or DEFAULT_GITHUB_COPILOT_API_BASE)
+        ).rstrip("/")
 
         copilot_headers: Final = get_copilot_default_headers(dynamic_api_key)
         headers = merge_headers(
@@ -342,10 +344,12 @@ class GithubCopilotAnthropicMessagesConfig(AnthropicMessagesConfig):
         user_session: Final = require_github_copilot_user_session(
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         resolved: Final = (
             (user_session.api_base if user_session is not None else None)
             or api_base
-            or self.authenticator.get_api_base()
+            or authenticator.get_api_base()
             or DEFAULT_GITHUB_COPILOT_API_BASE
         )
         return ensure_api_route(resolved, "v1/messages")

@@ -785,3 +785,47 @@ def test_transform_response_carries_upstream_usage():
     )
     assert result["usage"]["input_tokens"] == 14
     assert result["usage"]["output_tokens"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [None, "alpha"])
+async def test_messages_entrypoint_deployment_profile_auth(respx_mock, copilot_profile_credentials, profile):
+    import litellm
+
+    name = profile or "default"
+    route = respx_mock.post(f"https://api.{name}.githubcopilot.com/v1/messages").respond(
+        200,
+        json={
+            "id": "msg_profile",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-4.8",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        },
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": "test",
+                "litellm_params": {
+                    "model": "github_copilot/claude-opus-4.8",
+                    **({"github_copilot_profile_name": profile} if profile else {}),
+                },
+                "model_info": {"mode": "chat"},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        result = await router.aanthropic_messages(
+            model="test",
+            messages=[{"role": "user", "content": "Hi"}],
+            max_tokens=16,
+        )
+    finally:
+        router.reset()
+    assert result["id"] == "msg_profile"
+    assert route.calls.last.request.headers["authorization"] == f"Bearer github-{name}"

@@ -36,7 +36,7 @@ from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import LlmProviders
 from litellm.utils import cached_get_model_info_helper
 
-from ..authenticator import Authenticator
+from ..authenticator import get_authenticator, get_profile_name
 from ..common_utils import (
     DEFAULT_GITHUB_COPILOT_API_BASE,
     GetAccessTokenError,
@@ -111,7 +111,7 @@ class GithubCopilotResponsesAPIConfig(OpenAIResponsesAPIConfig):
 
     def __init__(self) -> None:
         super().__init__()
-        self.authenticator = Authenticator()
+        self.authenticator = get_authenticator()
         self._stream_item_ids_by_output_index: dict[int, str] = {}
 
     @property
@@ -219,9 +219,11 @@ class GithubCopilotResponsesAPIConfig(OpenAIResponsesAPIConfig):
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
         default_headers: Final = get_copilot_default_headers(user_session.token) if user_session is not None else None
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         try:
             # Get GitHub Copilot API key via OAuth
-            api_key: Final = self.authenticator.get_api_key() if default_headers is None else ""
+            api_key: Final = authenticator.get_api_key() if default_headers is None else ""
             if default_headers is None and not api_key:
                 raise AuthenticationError(
                     model=model,
@@ -291,10 +293,12 @@ class GithubCopilotResponsesAPIConfig(OpenAIResponsesAPIConfig):
         user_session: Final = require_github_copilot_user_session(
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         effective_api_base: Final = (
             (user_session.api_base if user_session is not None else None)
             or api_base
-            or self.authenticator.get_api_base()
+            or authenticator.get_api_base()
             or os.getenv("GITHUB_COPILOT_API_BASE")
             or DEFAULT_GITHUB_COPILOT_API_BASE
         )

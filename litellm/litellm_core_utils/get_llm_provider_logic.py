@@ -918,7 +918,11 @@ def _get_openai_compatible_provider_info(
                 dynamic_api_key,  # rebind-ok: resolves provider args in place
                 custom_llm_provider,  # rebind-ok: resolves provider args in place
             ) = litellm.GithubCopilotConfig().get_openai_compatible_provider_info(
-                model, api_base, api_key, custom_llm_provider
+                model,
+                api_base,
+                api_key,
+                custom_llm_provider,
+                litellm_params=litellm_params,
             )
     elif custom_llm_provider == "chatgpt":
         (

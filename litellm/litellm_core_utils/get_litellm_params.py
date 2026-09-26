@@ -105,6 +105,7 @@ OPTIONAL_KWARGS_KEYS: Final = (
             "responses_api_version",
             "allowed_openai_params",
             PROVIDER_AFFINITY_HEADER_KWARG_KEY,
+            "github_copilot_profile_name",
         }
     )
     | AWS_CREDENTIAL_KWARGS_KEYS

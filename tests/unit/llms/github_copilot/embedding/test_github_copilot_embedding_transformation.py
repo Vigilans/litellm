@@ -308,3 +308,43 @@ def test_get_complete_url_prefers_per_user_session_api_base():
         litellm_params={"github_copilot_user_session": session},
     )
     assert url == "https://tenant.githubcopilot.com/embeddings"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile, is_async", [(None, True), ("alpha", True), ("alpha", False)])
+async def test_embedding_entrypoint_deployment_profile_auth(respx_mock, copilot_profile_credentials, profile, is_async):
+    import litellm
+
+    name = profile or "default"
+    route = respx_mock.post(f"https://api.{name}.githubcopilot.com/embeddings").respond(
+        200,
+        json={
+            "object": "list",
+            "model": "text-embedding-3-small",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+            "usage": {"prompt_tokens": 1, "total_tokens": 1},
+        },
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": "test",
+                "litellm_params": {
+                    "model": "github_copilot/text-embedding-3-small",
+                    **({"github_copilot_profile_name": profile} if profile else {}),
+                },
+                "model_info": {"mode": "embedding"},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        result = (
+            await router.aembedding(model="test", input="Hi")
+            if is_async
+            else router.embedding(model="test", input="Hi")
+        )
+    finally:
+        router.reset()
+    assert result.data[0]["embedding"] == [0.1, 0.2]
+    assert route.calls.last.request.headers["authorization"] == f"Bearer github-{name}"

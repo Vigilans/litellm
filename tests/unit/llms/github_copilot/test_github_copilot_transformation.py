@@ -118,6 +118,49 @@ def test_copilot_chat_preserves_the_whole_protected_tool(protected: Mapping[str,
     assert parameters["properties"]["name"] == {"type": "string", "pattern": _LETTER_PATTERN}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile, is_async", [(None, True), ("alpha", True), ("alpha", False)])
+async def test_chat_entrypoint_deployment_profile_auth(
+    respx_mock, monkeypatch, copilot_profile_credentials, profile, is_async
+):
+    monkeypatch.setenv("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", "false")
+    name = profile or "default"
+    route = respx_mock.post(f"https://api.{name}.githubcopilot.com/chat/completions").respond(
+        200,
+        json={
+            "id": "chatcmpl-profile",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gemini-3.8-flash",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": "test",
+                "litellm_params": {
+                    "model": "github_copilot/gemini-3.8-flash",
+                    **({"github_copilot_profile_name": profile} if profile else {}),
+                },
+                "model_info": {"mode": "chat"},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        result = (
+            await router.acompletion(model="test", messages=[{"role": "user", "content": "Hi"}])
+            if is_async
+            else router.completion(model="test", messages=[{"role": "user", "content": "Hi"}])
+        )
+    finally:
+        router.reset()
+    assert result.choices[0].message.content == "ok"
+    assert route.calls.last.request.headers["authorization"] == f"Bearer github-{name}"
+
+
 def test_github_copilot_config_get_openai_compatible_provider_info():
     """Test the GitHub Copilot configuration provider info retrieval."""
 

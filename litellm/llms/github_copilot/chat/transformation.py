@@ -22,9 +22,10 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 from litellm.llms.openai.common_utils import decoded_json_object
 from litellm.llms.openai.openai import OpenAIConfig
 from litellm.types.llms.openai import AllMessageValues, ChatCompletionToolCallChunk
+from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import ModelResponse
 
-from ..authenticator import Authenticator
+from ..authenticator import get_authenticator, get_profile_name
 from ..common_utils import (
     DEFAULT_GITHUB_COPILOT_API_BASE,
     GetAccessTokenError,
@@ -107,12 +108,16 @@ class GithubCopilotConfig(OpenAIConfig):
         custom_llm_provider: str = "openai",
     ) -> None:
         super().__init__()
-        self.authenticator = Authenticator()
+        self.authenticator = get_authenticator()
 
-    def api_base_without_login(self, api_base: str | None = None) -> str:
+    def api_base_without_login(
+        self, api_base: str | None = None, litellm_params: GenericLiteLLMParams | None = None
+    ) -> str:
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         return (
             api_base
-            or self.authenticator.get_api_base()
+            or authenticator.get_api_base()
             or os.getenv("GITHUB_COPILOT_API_BASE")
             or DEFAULT_GITHUB_COPILOT_API_BASE
         )
@@ -123,16 +128,19 @@ class GithubCopilotConfig(OpenAIConfig):
         api_base: str | None,
         api_key: str | None,
         custom_llm_provider: str,
+        litellm_params: GenericLiteLLMParams | None = None,
     ) -> tuple[str | None, str | None, str]:
-        dynamic_api_base: Final = self.api_base_without_login(api_base)
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         try:
-            dynamic_api_key: Final = self.authenticator.get_api_key()
+            dynamic_api_key: Final = authenticator.get_api_key()
         except GetAccessTokenError as e:
             raise AuthenticationError(
                 model=model,
                 llm_provider=custom_llm_provider,
                 message=str(e),
             )
+        dynamic_api_base: Final = self.api_base_without_login(api_base, litellm_params)
         return dynamic_api_base, dynamic_api_key, custom_llm_provider
 
     def get_openai_compatible_provider_info(
@@ -141,8 +149,11 @@ class GithubCopilotConfig(OpenAIConfig):
         api_base: str | None,
         api_key: str | None,
         custom_llm_provider: str,
+        litellm_params: GenericLiteLLMParams | None = None,
     ) -> tuple[str | None, str | None, str]:
-        return self._get_openai_compatible_provider_info(model, api_base, api_key, custom_llm_provider)
+        return self._get_openai_compatible_provider_info(
+            model, api_base, api_key, custom_llm_provider, litellm_params=litellm_params
+        )
 
     def _transform_messages(
         self,
@@ -168,11 +179,17 @@ class GithubCopilotConfig(OpenAIConfig):
         ]
         return MappingProxyType({**optional_params, "tools": sanitized})
 
-    def _copilot_headers(self, session_token: str | None) -> Mapping[str, str]:
+    def _copilot_headers(
+        self,
+        session_token: str | None,
+        litellm_params: dict | None = None,
+    ) -> Mapping[str, str]:
         if session_token is not None:
             return get_copilot_default_headers(session_token)
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         try:
-            return get_copilot_default_headers(self.authenticator.get_api_key())
+            return get_copilot_default_headers(authenticator.get_api_key())
         except GetAccessTokenError:
             return {}
 
@@ -194,7 +211,7 @@ class GithubCopilotConfig(OpenAIConfig):
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
         session_token: Final = user_session.token if user_session is not None else None
-        validated_headers: Final = merge_headers(self._copilot_headers(session_token), parent_headers)
+        validated_headers: Final = merge_headers(self._copilot_headers(session_token, litellm_params), parent_headers)
         if user_session is not None:
             # the caller's stored session token wins unconditionally, even over a
             # caller-supplied api_key or the parent's placeholder Authorization
