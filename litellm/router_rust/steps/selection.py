@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Final, TypeAlias
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.core_helpers import as_str_mapping
 from litellm.router_strategy.base_routing_strategy import BaseRoutingStrategy
+from litellm.router_strategy.copilot_quota import CopilotQuotaRouting
 from litellm.router_strategy.least_busy import (
     CALL_IDENTITY,
     SELECTION_RESERVATION_MAX_KEYS,
@@ -43,7 +44,8 @@ if TYPE_CHECKING:
     from litellm.router_python_host import PythonHost
 
 Selector: TypeAlias = (
-    LeastBusyLoggingHandler
+    CopilotQuotaRouting
+    | LeastBusyLoggingHandler
     | LowestCostLoggingHandler
     | LowestLatencyLoggingHandler
     | LowestTPMLoggingHandler
@@ -58,6 +60,7 @@ SELECTOR_ATTRIBUTES: Final = MappingProxyType(
         "usage-based-routing-v2": "lowesttpm_logger_v2",
         "latency-based-routing": "lowestlatency_logger",
         "cost-based-routing": "lowestcost_logger",
+        "copilot-quota-routing": "copilotquota_logger",
     }
 )
 
@@ -91,6 +94,8 @@ def build_selector(
             return LowestLatencyLoggingHandler(router_cache=cache, routing_args=routing_args)
         case "cost-based-routing":
             return LowestCostLoggingHandler(router_cache=cache, routing_args={})
+        case "copilot-quota-routing":
+            return CopilotQuotaRouting(router_cache=cache, routing_args=routing_args)  # pyright: ignore[reportArgumentType]  # routing_args validated inside CopilotQuotaRouting
         case _:
             return None
 
@@ -315,6 +320,14 @@ async def pick_async(
                 input=input,  # pyright: ignore[reportArgumentType]  # same
                 request_kwargs=request_kwargs,
             )
+        case CopilotQuotaRouting() if strategy == "copilot-quota-routing":
+            return await selector.async_get_available_deployments(
+                model_group=model,
+                healthy_deployments=deployments,  # pyright: ignore[reportArgumentType]  # router deployment dicts
+                messages=messages,  # pyright: ignore[reportArgumentType]  # same
+                input=input,  # pyright: ignore[reportArgumentType]  # same
+                request_kwargs=request_kwargs,
+            )
         case _:
             return None
 
@@ -358,6 +371,14 @@ def pick_sync(
             return selector.get_available_deployments(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the selectors return untyped deployment dicts
                 model_group=model,
                 healthy_deployments=deployments,
+                messages=messages,  # pyright: ignore[reportArgumentType]  # same
+                input=input,  # pyright: ignore[reportArgumentType]  # same
+                request_kwargs=request_kwargs,
+            )
+        case CopilotQuotaRouting() if strategy == "copilot-quota-routing":
+            return selector.get_available_deployments(
+                model_group=model,
+                healthy_deployments=deployments,  # pyright: ignore[reportArgumentType]  # router deployment dicts
                 messages=messages,  # pyright: ignore[reportArgumentType]  # same
                 input=input,  # pyright: ignore[reportArgumentType]  # same
                 request_kwargs=request_kwargs,

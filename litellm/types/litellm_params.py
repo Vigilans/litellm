@@ -53,6 +53,7 @@ RoutingStrategyName: TypeAlias = Literal[
     "cost-based-routing",
     "usage-based-routing-v2",
     "lar1",
+    "copilot-quota-routing",
 ]
 
 TRUSTED_CALLBACK_VARS_FIELD: Final = "litellm_trusted_callback_vars"
