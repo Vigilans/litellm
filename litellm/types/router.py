@@ -1356,6 +1356,7 @@ VALID_LITELLM_ENVIRONMENTS = [
 
 
 class RoutingStrategy(enum.Enum):
+    COPILOT_QUOTA = "copilot-quota-routing"
     LEAST_BUSY = "least-busy"
     LATENCY_BASED = "latency-based-routing"
     COST_BASED = "cost-based-routing"
