@@ -18,7 +18,11 @@ from itertools import accumulate, chain, islice, product
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+import respx
+
+import litellm
 
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -114,6 +118,168 @@ def _response_ids(events) -> list[str]:
         for event in events
         if getattr(event, "type", None) in RESPONSE_ID_EVENT_TYPES
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash"])
+@pytest.mark.parametrize("surface", ["chat", "responses", "messages"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_copilot_gemini_reasoning_survives_chat_bridges(monkeypatch, tmp_path, model, surface, stream):
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(tmp_path))
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    monkeypatch.delenv("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", raising=False)
+    monkeypatch.setattr(litellm, "reasoning_auto_summary", True)
+    (tmp_path / "api-key.json").write_text(
+        json.dumps(
+            {
+                "token": "test-copilot-token",
+                "expires_at": 4102444800,
+                "endpoints": {"api": "https://copilot-reasoning.invalid"},
+            }
+        )
+    )
+    base = {"id": "chatcmpl-gemini", "created": 1, "model": model, "object": "chat.completion.chunk"}
+    usage = {"prompt_tokens": 10, "completion_tokens": 2, "reasoning_tokens": 20, "total_tokens": 32}
+    upstream_chunks = [
+        {**base, "choices": [], "prompt_filter_results": []},
+        {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_text": "THINK"}}]},
+        {**base, "choices": [{"index": 0, "delta": {"content": "OK"}}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**base, "choices": [], "usage": usage},
+    ]
+    response = (
+        httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in upstream_chunks) + "data: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+        if stream
+        else httpx.Response(
+            200,
+            json={
+                **base,
+                "object": "chat.completion",
+                "usage": usage,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "OK",
+                            "reasoning_text": "THINK",
+                            "reasoning_opaque": "opaque-sentinel",
+                        },
+                    }
+                ],
+            },
+        )
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": model,
+                "litellm_params": {"model": f"github_copilot/{model}"},
+                "model_info": {"mode": "chat"},
+            }
+        ],
+        num_retries=0,
+    )
+    with respx.mock(assert_all_called=True) as wire:
+        wire.post("https://copilot-reasoning.invalid/chat/completions").respond(
+            200,
+            content=response.content,
+            headers=response.headers,
+        )
+        if surface == "chat":
+            result = await router.acompletion(
+                model=model,
+                messages=[{"role": "user", "content": "Reply OK"}],
+                reasoning_effort={"effort": "high", "summary": "auto"},
+                stream=stream,
+                **({"stream_options": {"include_usage": True}} if stream else {}),
+            )
+        elif surface == "responses":
+            result = await router.aresponses(
+                model=model, input="Reply OK", reasoning={"effort": "high", "summary": "auto"}, stream=stream
+            )
+        else:
+            result = await router.anthropic_messages(
+                model=model,
+                messages=[{"role": "user", "content": "Reply OK"}],
+                thinking={"type": "enabled", "budget_tokens": 1024},
+                max_tokens=4096,
+                stream=stream,
+            )
+        if stream:
+            chunks = [chunk async for chunk in result]
+            if surface == "chat":
+                assert (
+                    "".join(
+                        getattr(choice.delta, "reasoning_content", "") or ""
+                        for chunk in chunks
+                        for choice in chunk.choices
+                    )
+                    == "THINK"
+                )
+                result = litellm.stream_chunk_builder(chunks)
+            elif surface == "responses":
+                assert (
+                    "".join(event.delta for event in chunks if event.type == "response.reasoning_summary_text.delta")
+                    == "THINK"
+                )
+                assert "".join(event.delta for event in chunks if event.type == "response.output_text.delta") == "OK"
+                result = next(event.response for event in chunks if event.type == "response.completed")
+                reasoning_ids = [
+                    event.item.id
+                    for event in chunks
+                    if event.type == "response.output_item.added" and event.item.type == "reasoning"
+                ]
+                assert len(reasoning_ids) == 1
+                assert any(
+                    event.type == "response.output_item.done" and event.item.id == reasoning_ids[0] for event in chunks
+                )
+            else:
+                events = [
+                    json.loads(line[6:])
+                    for chunk in chunks
+                    for line in chunk.decode().splitlines()
+                    if line.startswith("data: ")
+                ]
+                assert (
+                    "".join(
+                        event["delta"]["thinking"]
+                        for event in events
+                        if event.get("delta", {}).get("type") == "thinking_delta"
+                    )
+                    == "THINK"
+                )
+                assert (
+                    "".join(
+                        event["delta"]["text"] for event in events if event.get("delta", {}).get("type") == "text_delta"
+                    )
+                    == "OK"
+                )
+                assert events[-1]["type"] == "message_stop"
+        if surface == "chat":
+            assert result.choices[0].message.content == "OK"
+            assert result.choices[0].message.reasoning_content == "THINK"
+            assert result.usage.total_tokens == 32
+            assert result.usage.completion_tokens_details.reasoning_tokens == 20
+        elif surface == "responses":
+            assert (
+                "".join(part.text for item in result.output if item.type == "reasoning" for part in item.content)
+                == "THINK"
+            )
+            assert result.usage.total_tokens == 32
+            assert result.usage.output_tokens_details.reasoning_tokens == 20
+        elif not stream:
+            assert "".join(block["thinking"] for block in result["content"] if block["type"] == "thinking") == "THINK"
+            assert "".join(block["text"] for block in result["content"] if block["type"] == "text") == "OK"
+        assert len(wire.calls) == 1
+        body = json.loads(wire.calls[0].request.content)
+        assert body["reasoning_effort"] == ("low" if surface == "messages" else "high")
+        assert body["extra_body"]["google"]["thinking_config"]["include_thoughts"] is True
 
 
 def test_tool_call_delta_is_emitted_as_responses_events():
