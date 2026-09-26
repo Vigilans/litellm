@@ -3819,7 +3819,7 @@ class RustCore(
         if inputs is None:
             return step["candidates"]
         strategy, selector, model, candidates = inputs
-        pinned: Final = bool(request.get("_encrypted_content_affinity_pinned")) and len(candidates) == 1
+        pinned: Final = bool(request.get("_encrypted_content_affinity_pinned")) and bool(candidates)
         if selector is None and not pinned:
             return []
         # The strategy's service event: `_async_get_available_deployment` times it for the strategies
@@ -3828,10 +3828,21 @@ class RustCore(
         clock: Final = perf_counter if pass_through else unix_time
         start_time: Final = clock()
         # `_async_get_available_deployment`: a pin by encrypted content takes no strategy's pick.
-        picked: Final = (
-            candidates[0]
-            if pinned
-            else await _pick_with_prefetched_usage(
+        if pinned:
+            from litellm.router_strategy.simple_shuffle import simple_shuffle
+
+            picked: object = (
+                candidates[0]
+                if len(candidates) == 1
+                else simple_shuffle(
+                    resolve_model_alias=self.resolve_alias,
+                    healthy_deployments=candidates,
+                    model=model,
+                    request_kwargs=dict(request),
+                )
+            )
+        else:
+            picked = await _pick_with_prefetched_usage(
                 strategy,
                 selector,  # pyright: ignore[reportArgumentType]  # a selector from selector_for
                 model,
@@ -3850,7 +3861,6 @@ class RustCore(
                     tags=True,
                 ),
             )
-        )
         override_selector: Final = (
             selector
             if override_pre_call_check and selector is not None and self._selectors.is_override(strategy, selector)
