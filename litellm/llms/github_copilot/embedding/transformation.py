@@ -28,7 +28,7 @@ from litellm.types.llms.openai import AllEmbeddingInputValues, AllMessageValues
 from litellm.types.utils import EmbeddingResponse
 from litellm.utils import convert_to_model_response_object
 
-from ..authenticator import Authenticator
+from ..authenticator import get_authenticator, get_profile_name
 from ..common_utils import (
     DEFAULT_GITHUB_COPILOT_API_BASE,
     GetAccessTokenError,
@@ -56,7 +56,7 @@ class GithubCopilotEmbeddingConfig(BaseEmbeddingConfig):
 
     def __init__(self) -> None:
         super().__init__()
-        self.authenticator = Authenticator()
+        self.authenticator = get_authenticator()
 
     def validate_environment(
         self,
@@ -80,9 +80,11 @@ class GithubCopilotEmbeddingConfig(BaseEmbeddingConfig):
             )
             pin_session_authorization(session_headers, user_session.token, user_session.integration_id)
             return session_headers
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         try:
             # Get GitHub Copilot API key via OAuth
-            api_key = self.authenticator.get_api_key()
+            api_key = authenticator.get_api_key()
 
             if not api_key:
                 raise AuthenticationError(
@@ -123,10 +125,12 @@ class GithubCopilotEmbeddingConfig(BaseEmbeddingConfig):
         user_session: Final = require_github_copilot_user_session(
             cast("dict[str, object]", litellm_params)  # cast-ok: litellm_params arrives as an untyped request dict
         )
+        profile_name: Final = get_profile_name(litellm_params)
+        authenticator: Final = get_authenticator(profile_name) if profile_name else self.authenticator
         effective_api_base: Final = (
             (user_session.api_base if user_session is not None else None)
             or api_base
-            or self.authenticator.get_api_base()
+            or authenticator.get_api_base()
             or os.getenv("GITHUB_COPILOT_API_BASE")
             or DEFAULT_GITHUB_COPILOT_API_BASE
         )

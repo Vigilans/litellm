@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import litellm
 from litellm._logging import verbose_logger
+from litellm.litellm_core_utils.get_llm_provider_logic import declared_authenticating_provider
 from litellm.router_deprecated import renamed_router_param
 
 if TYPE_CHECKING:
@@ -40,19 +41,22 @@ async def router_cooldown_event_callback(
     _litellm_params: Final = _deployment.litellm_params
     temp_litellm_params = copy.deepcopy(_litellm_params)
     temp_litellm_params = dict(temp_litellm_params)
+    litellm_model_name: Final = temp_litellm_params.get("model") or ""
     _model_name: Final = _deployment.model_name or ""
-    _api_base: Final = litellm.get_api_base(model=_model_name, optional_params=temp_litellm_params) or ""
+    _api_base: Final = litellm.get_api_base(model=litellm_model_name, optional_params=temp_litellm_params) or ""
     model_id: Final = _deployment.model_info.id
 
-    litellm_model_name: Final = temp_litellm_params.get("model") or ""
-    llm_provider = ""
-    try:
-        _, llm_provider, _, _ = litellm.get_llm_provider(
-            model=litellm_model_name,
-            custom_llm_provider=temp_litellm_params.get("custom_llm_provider"),
-        )
-    except Exception:
-        pass
+    llm_provider = (
+        declared_authenticating_provider(litellm_model_name, temp_litellm_params.get("custom_llm_provider")) or ""
+    )
+    if not llm_provider:
+        try:
+            _, llm_provider, _, _ = litellm.get_llm_provider(
+                model=litellm_model_name,
+                custom_llm_provider=temp_litellm_params.get("custom_llm_provider"),
+            )
+        except Exception:
+            pass
 
     # get the prometheus logger from in memory loggers
     prometheusLogger: Final[PrometheusLogger | None] = get_prometheus_logger_from_callbacks()

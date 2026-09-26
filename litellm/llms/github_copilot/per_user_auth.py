@@ -907,9 +907,9 @@ async def github_copilot_shared_login_api_base(
     if not _uses_shared_login_endpoint_lookup(kwargs, model if model is not None else kwargs.get("model"), call_type):
         yield
         return
-    from .authenticator import Authenticator
+    from .authenticator import get_authenticator, get_profile_name
 
-    async with Authenticator().apinned_api_base():
+    async with get_authenticator(get_profile_name(kwargs)).apinned_api_base():
         yield
 
 

@@ -3007,7 +3007,7 @@ def _complete_custom_openai(
     # Add GitHub Copilot headers (same as /responses endpoint does)
     use_base_llm_http_handler: Final = get_secret_bool("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER")
     if custom_llm_provider == "github_copilot":
-        from litellm.llms.github_copilot.authenticator import Authenticator
+        from litellm.llms.github_copilot.authenticator import get_authenticator, get_profile_name
         from litellm.llms.github_copilot.common_utils import (
             get_copilot_default_headers,
             pin_session_authorization,
@@ -3018,7 +3018,11 @@ def _complete_custom_openai(
         )
 
         user_session: Final = require_github_copilot_user_session(litellm_params)
-        copilot_token: Final = user_session.token if user_session is not None else Authenticator().get_api_key()
+        copilot_token: Final = (
+            user_session.token
+            if user_session is not None
+            else get_authenticator(get_profile_name(litellm_params)).get_api_key()
+        )
         copilot_headers: Final = with_caller_headers(
             get_copilot_default_headers(copilot_token), extra_headers, headers
         )
@@ -6869,6 +6873,7 @@ def completion(
                         "github_copilot_app_installation_id",
                         "github_copilot_app_private_key_ref",
                         "github_copilot_user_session",
+                        "github_copilot_profile_name",
                         PROVIDER_AFFINITY_HEADER_KWARG_KEY,
                         "fireworks_forward_user_id",
                         "thought_signature_in_tool_call_id",

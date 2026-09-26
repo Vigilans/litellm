@@ -65,6 +65,7 @@ from litellm.litellm_core_utils.core_helpers import (
     stamp_litellm_bill_on_usage,
 )
 from litellm.litellm_core_utils.exception_mapping_utils import mapped_stream_exception, with_deployment_debug_info
+from litellm.litellm_core_utils.get_litellm_params import OPTIONAL_KWARGS_KEYS
 from litellm.litellm_core_utils.internal_call_metadata import (
     is_background_response,
     requests_background,
@@ -1153,6 +1154,11 @@ class BaseResponsesAPIStreamingIterator:
                 )
             except Exception:
                 request_payload["litellm_params"] = {}
+        litellm_params: Final = request_payload["litellm_params"]
+        if isinstance(litellm_params, Mapping):
+            for key in OPTIONAL_KWARGS_KEYS:
+                if key in litellm_params:
+                    request_payload.setdefault(key, litellm_params[key])
 
         try:
             update_response_metadata(

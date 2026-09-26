@@ -7,6 +7,7 @@ transformations for the Responses API.
 Source: litellm/llms/github_copilot/responses/transformation.py
 """
 
+import json
 from collections.abc import Callable
 from typing import Final
 from types import SimpleNamespace
@@ -51,7 +52,7 @@ class TestGithubCopilotResponsesAPITransformation:
         )
         assert config.custom_llm_provider == LlmProviders.GITHUB_COPILOT, "custom_llm_provider should be GITHUB_COPILOT"
 
-    @patch("litellm.llms.github_copilot.responses.transformation.Authenticator")
+    @patch("litellm.llms.github_copilot.responses.transformation.get_authenticator")
     def test_github_copilot_responses_endpoint_url(self, mock_authenticator_class):
         """Test that get_complete_url returns correct GitHub Copilot endpoint"""
         # Mock authenticator to return default base
@@ -75,7 +76,7 @@ class TestGithubCopilotResponsesAPITransformation:
         url_with_slash = config.get_complete_url(api_base="https://api.githubcopilot.com/", litellm_params={})
         assert url_with_slash == "https://api.githubcopilot.com/responses", "Should handle trailing slash"
 
-    @patch("litellm.llms.github_copilot.responses.transformation.Authenticator")
+    @patch("litellm.llms.github_copilot.responses.transformation.get_authenticator")
     def test_validate_environment_default_headers(self, mock_authenticator_class):
         """Test that validate_environment generates correct default headers"""
         # Mock the authenticator
@@ -98,7 +99,7 @@ class TestGithubCopilotResponsesAPITransformation:
         assert headers["x-github-api-version"] == "2025-04-01"
         assert "x-request-id" in headers
 
-    @patch("litellm.llms.github_copilot.responses.transformation.Authenticator")
+    @patch("litellm.llms.github_copilot.responses.transformation.get_authenticator")
     def test_validate_environment_user_headers_override(self, mock_authenticator_class):
         """Test that user-provided headers override default headers"""
         mock_auth_instance = MagicMock()
@@ -215,7 +216,7 @@ class TestGithubCopilotResponsesAPITransformation:
         has_vision = config._has_vision_input("Just a text message")
         assert has_vision is False, "Should return False for string input"
 
-    @patch("litellm.llms.github_copilot.responses.transformation.Authenticator")
+    @patch("litellm.llms.github_copilot.responses.transformation.get_authenticator")
     def test_validate_environment_with_vision_header(self, mock_authenticator_class):
         """Test that copilot-vision-request header is added for vision input"""
         mock_auth_instance = MagicMock()
@@ -239,7 +240,7 @@ class TestGithubCopilotResponsesAPITransformation:
             "Should add copilot-vision-request header for vision input"
         )
 
-    @patch("litellm.llms.github_copilot.responses.transformation.Authenticator")
+    @patch("litellm.llms.github_copilot.responses.transformation.get_authenticator")
     def test_validate_environment_with_x_initiator(self, mock_authenticator_class):
         """Test that X-Initiator header is set based on input"""
         mock_auth_instance = MagicMock()
@@ -557,7 +558,7 @@ class TestGithubCopilotReasoningStreamItemIdNormalization:
     output_index group to the id from its output_item.added."""
 
     def _config(self):
-        with patch("litellm.llms.github_copilot.responses.transformation.Authenticator"):
+        with patch("litellm.llms.github_copilot.responses.transformation.get_authenticator"):
             return GithubCopilotResponsesAPIConfig()
 
     def _transform(self, config, chunk):
@@ -963,3 +964,109 @@ def test_pinning_the_session_token_leaves_other_caller_header_values_untouched()
     assert [(r.headers.get_list("authorization"), r.headers["x-caller-bytes"]) for r in seen] == [
         ([_SESSION_AUTHORIZATION], "raw")
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile, is_async", [(None, True), ("alpha", True), ("alpha", False)])
+async def test_responses_entrypoint_deployment_profile_auth(respx_mock, copilot_profile_credentials, profile, is_async):
+    name = profile or "default"
+    route = respx_mock.post(f"https://api.{name}.githubcopilot.com/responses").respond(
+        200,
+        json={
+            "id": "resp_profile",
+            "object": "response",
+            "created_at": 1,
+            "status": "completed",
+            "model": "gpt-5.3-codex",
+            "output": [
+                {
+                    "id": "msg_profile",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+                }
+            ],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        },
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": "test",
+                "litellm_params": {
+                    "model": "github_copilot/gpt-5.3-codex",
+                    **({"github_copilot_profile_name": profile} if profile else {}),
+                },
+                "model_info": {"mode": "responses"},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        result = (
+            await router.aresponses(model="test", input="Hi")
+            if is_async
+            else router.responses(model="test", input="Hi")
+        )
+    finally:
+        router.reset()
+    assert result.output[0].content[0].text == "ok"
+    assert route.calls.last.request.headers["authorization"] == f"Bearer github-{name}"
+
+
+@pytest.mark.asyncio
+async def test_responses_profile_stream_never_touches_default_credentials(respx_mock, copilot_token_dir):
+    """Streaming through a profile deployment must stay a native stream without
+    logging in the default account. Resolving native streaming support used to
+    go through the default authenticator, which starts a device-code login when
+    the default credentials are absent and falls back to a fake stream."""
+    (copilot_token_dir / "access-token").unlink()
+    device_code = respx_mock.post("https://github.com/login/device/code").respond(500)
+    response = {
+        "id": "resp_stream",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": "gpt-5.3-codex",
+        "output": [
+            {
+                "id": "msg_stream",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+            }
+        ],
+        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+    }
+    events = (
+        ("response.created", {**response, "status": "in_progress", "output": []}),
+        ("response.completed", response),
+    )
+    route = respx_mock.post("https://api.alpha.githubcopilot.com/responses").respond(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content="".join(
+            f"event: {name}\ndata: {json.dumps({'type': name, 'sequence_number': index, 'response': body})}\n\n"
+            for index, (name, body) in enumerate(events)
+        ),
+    )
+    router = litellm.Router(
+        model_list=[
+            {
+                "model_name": "test",
+                "litellm_params": {"model": "github_copilot/gpt-5.3-codex", "github_copilot_profile_name": "alpha"},
+                "model_info": {"mode": "responses"},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        stream = await router.aresponses(model="test", input="Hi", stream=True)
+        received = [event async for event in stream]
+    finally:
+        router.reset()
+    assert json.loads(route.calls.last.request.content)["stream"] is True
+    assert received[-1].type == "response.completed"
+    assert device_code.call_count == 0

@@ -3,6 +3,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from typing import Final
 from unittest.mock import MagicMock, patch
 
@@ -11,9 +12,11 @@ import litellm
 import pytest
 import respx
 
+from litellm.llms.github_copilot import authenticator as auth_module
 from litellm.llms.github_copilot.authenticator import Authenticator, github_api_headers
 from litellm.llms.github_copilot.common_utils import GetAccessTokenError, GetDeviceCodeError
 from litellm.llms.github_copilot.per_user_auth import github_copilot_shared_login_api_base
+from litellm.types.router import GenericLiteLLMParams
 
 COPILOT_USER_URL: Final = "https://api.github.com/copilot_internal/user"
 DEVICE_CODE_URL: Final = "https://github.com/login/device/code"
@@ -187,6 +190,42 @@ def test_get_api_base_looks_up_a_ghe_login_on_its_own_tenant(
         assert Authenticator().get_api_base() == GHE_COPILOT_API
 
     assert route.calls.last.request.headers["authorization"] == f"token {token}"
+
+
+def test_concurrent_profile_endpoint_lookup_uses_own_github_token(copilot_token_dir, respx_mock):
+    barrier = Barrier(2)
+
+    def lookup(request: httpx.Request) -> httpx.Response:
+        profile = request.headers["authorization"].removeprefix("token github-")
+        assert profile in ("alpha", "beta")
+        barrier.wait(timeout=5)
+        return httpx.Response(
+            200,
+            json={"endpoints": {"api": f"https://api.{profile}.githubcopilot.com"}},
+        )
+
+    route = respx_mock.get(COPILOT_USER_URL).mock(side_effect=lookup)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        bases = tuple(
+            executor.map(
+                lambda profile: auth_module.get_authenticator(profile).get_api_base(),
+                ("alpha", "beta") * 4,
+            )
+        )
+    assert bases == ("https://api.alpha.githubcopilot.com", "https://api.beta.githubcopilot.com") * 4
+    assert route.call_count == 2
+    assert auth_module.get_authenticator("alpha").get_api_key() == "github-alpha"
+    assert auth_module.get_authenticator("beta").get_api_key() == "github-beta"
+    assert auth_module.get_authenticator().get_api_key() == "github-default"
+
+
+def test_profile_provider_resolution_reads_profile_credentials_and_endpoint(copilot_token_dir, respx_mock):
+    _, _, key, base = litellm.get_llm_provider(
+        "github_copilot/gpt-5.3-codex",
+        litellm_params=GenericLiteLLMParams(github_copilot_profile_name="alpha"),
+    )
+    assert (key, base) == ("github-alpha", "https://api.alpha.githubcopilot.com")
+    assert auth_module.get_authenticator("alpha").get_github_api_base() == "https://api.github.com"
 
 
 def test_get_api_base_looks_up_again_when_the_login_moves_to_a_ghe_tenant(
