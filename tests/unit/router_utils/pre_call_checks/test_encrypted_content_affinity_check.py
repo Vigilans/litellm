@@ -16,9 +16,11 @@ The mechanism works without any cache and supports two encoding strategies:
 """
 
 import datetime
+import json
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 from unittest.mock import AsyncMock, patch
 
@@ -1334,6 +1336,140 @@ def test_boundary_key_rejects_non_dict_like_inputs():
 # ---------------------------------------------------------------------------
 # Degraded dispatch when the originating deployment is unavailable and no boundary peer
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def copilot_affinity_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, respx_mock):
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(tmp_path))
+    monkeypatch.setenv("GITHUB_COPILOT_ACCESS_TOKEN_FILE", "access-token")
+    monkeypatch.setenv("GITHUB_COPILOT_API_KEY_FILE", "api-key.json")
+    monkeypatch.delenv("GITHUB_COPILOT_API_BASE", raising=False)
+    for profile in (None, "account-a", "account-b"):
+        directory = tmp_path / profile if profile else tmp_path
+        directory.mkdir(exist_ok=True)
+        (directory / "access-token").write_text("test-access-token")
+        (directory / "api-key.json").write_text(
+            json.dumps(
+                {
+                    "token": "test-api-key",
+                    "expires_at": time.time() + 3600,
+                    "endpoints": {"api": "https://copilot.example.invalid"},
+                }
+            )
+        )
+
+
+def _copilot_affinity_router(profile_name: str | None) -> litellm.Router:
+    """Every deployment shares api_base and api_key, so only the provider and
+    the account can separate encryption boundaries."""
+    return litellm.Router(
+        model_list=[
+            {
+                "model_name": alias,
+                "litellm_params": {
+                    "model": model,
+                    "reasoning_effort": effort,
+                    "api_base": "https://copilot.example.invalid",
+                    "api_key": "test-key",
+                    **({"github_copilot_profile_name": profile} if profile is not None or alias == "copilot-high" else {}),
+                },
+            }
+            for alias, model, effort, profile in (
+                ("copilot-low", "github_copilot/gpt-5.6-sol-fast", "low", profile_name),
+                ("copilot-high", "github_copilot/gpt-5.6-sol-fast", "high", profile_name),
+                ("copilot-high", "github_copilot/gpt-5.6-sol-fast", "high", "account-b"),
+                ("copilot-high", "openai/gpt-5.6-sol-fast", "high", profile_name),
+            )
+        ],
+        optional_pre_call_checks=["encrypted_content_affinity"],
+        num_retries=0,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("copilot_affinity_credentials")
+@pytest.mark.parametrize("profile_name", [None, "account-a"])
+async def test_copilot_affinity_resumes_effort_alias_with_automatic_ids(profile_name: str | None):
+    from litellm.router_utils.pre_call_checks.encrypted_content_affinity_check import (
+        EncryptedContentAffinityCheck,
+    )
+    from litellm.types.router import LiteLLM_Params
+
+    router: Final = _copilot_affinity_router(profile_name)
+    try:
+        origin, peer, other_profile, other_provider = router.model_list
+        origin_id: Final = origin["model_info"]["id"]
+        assert len({deployment["model_info"]["id"] for deployment in router.model_list}) == 4
+        originating: Final = router.get_deployment(model_id=origin_id)
+        assert originating is not None
+        assert isinstance(originating.litellm_params, LiteLLM_Params)
+
+        check: Final = EncryptedContentAffinityCheck(router=router)
+        candidates: Final = [
+            {**deployment, "litellm_params": LiteLLM_Params(**deployment["litellm_params"])}
+            for deployment in (other_profile, other_provider, peer)
+        ]
+        matches, _ = check._find_deployments_on_same_encryption_boundary(candidates, origin_id)
+        assert [deployment["model_info"]["id"] for deployment in matches] == [peer["model_info"]["id"]]
+
+        original_item: Final = {"type": "reasoning", "encrypted_content": "preserved;copilot;ciphertext"}
+        marked_response: Final = ResponsesAPIRequestUtils._update_encrypted_content_item_ids_in_response(
+            {"output": [original_item.copy()]}, origin_id
+        )
+        request_input: Final = [
+            *marked_response["output"],
+            {"role": "user", "content": "Continue with high effort"},
+        ]
+        before_routing: Final = [item.copy() for item in request_input]
+        request_kwargs: Final = {"input": request_input, "litellm_metadata": {}}
+        selected: Final = await router.async_get_available_deployment(
+            model="copilot-high", request_kwargs=request_kwargs
+        )
+
+        assert selected["model_info"]["id"] == peer["model_info"]["id"]
+        assert selected["litellm_params"]["reasoning_effort"] == "high"
+        assert request_kwargs["_encrypted_content_affinity_pinned"] is True
+        assert request_input == before_routing
+        restored: Final = ResponsesAPIRequestUtils._restore_encrypted_content_item_ids_in_input(request_input)
+        assert restored == [original_item, {"role": "user", "content": "Continue with high effort"}]
+    finally:
+        router.reset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("copilot_affinity_credentials")
+@pytest.mark.parametrize("profile_name, status_code", [(None, None), ("account-a", 429)])
+async def test_copilot_affinity_strips_and_dispatches_when_original_account_unavailable(
+    profile_name: str | None, status_code: int | None
+):
+    router: Final = _copilot_affinity_router(profile_name)
+    try:
+        origin, peer, *_ = router.model_list
+        origin_id: Final = origin["model_info"]["id"]
+        request_input: Final = [
+            {
+                "type": "reasoning",
+                "encrypted_content": ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id(
+                    "preserved;copilot;ciphertext", origin_id
+                ),
+            }
+        ]
+        if status_code is None:
+            router.delete_deployment(id=origin_id)
+        else:
+            for deployment in (origin, peer):
+                router.cooldown_cache.add_deployment_to_cooldown(
+                    model_id=deployment["model_info"]["id"],
+                    original_exception=Exception("Original account unavailable"),
+                    exception_status=status_code,
+                    cooldown_time=60,
+                )
+        request_kwargs: Final = {"input": request_input}
+        await router.async_get_available_deployment(model="copilot-high", request_kwargs=request_kwargs)
+        assert "_encrypted_content_affinity_pinned" not in request_kwargs
+        assert request_input == []
+    finally:
+        router.reset()
 
 
 def _make_originating_mock(api_base: str, api_key: str, model_name: str = "gpt-5.4"):
@@ -2867,8 +3003,14 @@ def no_process_wide_api_base(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.param(
             {"model": "github_copilot/gpt-5.5", "api_key": "shared-key"},
             {"model": "github_copilot/gpt-5.5", "api_key": "shared-key"},
+            True,
+            id="same default Copilot profile shares encrypted reasoning across deployments",
+        ),
+        pytest.param(
+            {"model": "github_copilot/gpt-5.5", "github_copilot_profile_name": "account-a"},
+            {"model": "github_copilot/gpt-5.5", "github_copilot_profile_name": "account-b"},
             False,
-            id="same key on a provider that authenticates with its own token",
+            id="different Copilot profiles do not share encrypted reasoning",
         ),
         pytest.param(
             {"model": "groq/llama-4-scout"},

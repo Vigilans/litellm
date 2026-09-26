@@ -577,6 +577,8 @@ class OptionalChecks:
                 started = _filter_call(callback, model, messages, request_kwargs, remaining)
                 if started is not None:
                     remaining = await started
+        if request_kwargs.get(_ENCRYPTED_PIN) and isinstance(request, dict):
+            request[_ENCRYPTED_PIN] = True  # rebind-ok: the request dict the pick goes on to read
         prompt_caching: Final = next((cb for cb in callbacks if isinstance(cb, PromptCachingDeploymentCheck)), None)
         if prompt_caching is None:
             return remaining, None  # pyright: ignore[reportReturnType]  # whatever the last filter returned

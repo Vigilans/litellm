@@ -274,6 +274,11 @@ class EncryptedContentAffinityCheck(CustomLogger):
         its Responses URL builder resolves, and a match involving either also needs the same model and
         the same headers that pick an account.
 
+        GitHub Copilot deployments are keyed by ``github_copilot_profile_name``
+        instead: the profile selects the account whose token authenticates the
+        request (no profile selects the default account), and Copilot rejects
+        content produced under any other account.
+
         Accepts plain dicts (the common case in ``healthy_deployments``) as
         well as ``LiteLLM_Params`` Pydantic instances. A stricter
         ``isinstance(dict)`` guard would silently drop the latter from
@@ -287,6 +292,15 @@ class EncryptedContentAffinityCheck(CustomLogger):
         params: Final = EncryptedContentAffinityCheck._params_mapping(litellm_params)
         if params is None:
             return None
+        model: Final = params.get("model")
+        if isinstance(model, str) and (params.get("custom_llm_provider") or model.split("/", 1)[0]) == "github_copilot":
+            return _EncryptionBoundary(
+                api_base="github_copilot",
+                api_key=params.get("github_copilot_profile_name"),
+                model=lambda: None,
+                account_scope=frozenset(),
+                explicit_pair=True,
+            )
         effective_params: Final = with_named_credential(params)
         if not any(secret_manager_would_be_consulted(name) for name in _DEFAULT_ROUTE_SECRETS):
             return EncryptedContentAffinityCheck._resolve_encryption_boundary(effective_params)
@@ -671,7 +685,7 @@ class EncryptedContentAffinityCheck(CustomLogger):
             )
             return [deployment]
 
-        # Follow-up switched model_name (LIT-2531): pin by Azure resource instead.
+        # Follow-up switched model_name (LIT-2531): pin by encryption boundary.
         boundary_matches, _originating = self._find_deployments_on_same_encryption_boundary(
             healthy_deployments=untried_candidates,
             model_id=model_id,
