@@ -1864,7 +1864,8 @@ class TestAnthropicThinkingSignatureSelfHeal:
                 "role": "assistant",
                 "content": [
                     {"type": "thinking", "thinking": "plan", "signature": encrypted_reasoning_signature("gAAAA_1")},
-                    {"type": "redacted_thinking", "data": encrypted_reasoning_signature("gAAAA_2")},
+                    {"type": "thinking", "thinking": "", "signature": encrypted_reasoning_signature("gAAAA_2")},
+                    {"type": "redacted_thinking", "data": encrypted_reasoning_signature("gAAAA_3")},
                     {"type": "text", "text": "The answer."},
                 ],
             }

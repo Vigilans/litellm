@@ -2772,7 +2772,6 @@ def strip_empty_content_blocks_from_anthropic_messages(
     on the unified ``/v1/messages`` path.  ``/v1/chat/completions`` already
     handles this in ``anthropic_messages_pt``; this helper provides the
     equivalent guarantee for the native Anthropic Messages path.
-
     A thinking block with empty text but a non-empty ``signature`` is kept:
     it is the default response shape of Claude Opus 4.8 / Fable 5 / Fable 5.1
     (``thinking.display`` omitted), the signature is the model's preserved

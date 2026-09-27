@@ -279,8 +279,8 @@ _ENCRYPTED_REASONING = "gAAAAABp_encrypted_reasoning_bytes_only_openai_can_read"
 class TestEncryptedReasoningIsStreamedForReplay:
     """Regression for https://github.com/BerriAI/litellm/issues/40288.
 
-    The client echoes a thinking block's signature (or a redacted block's data) back on the
-    next turn, so the item's ``encrypted_content`` has to reach it through one of those.
+    The client echoes a thinking block's signature back on the next turn, so the item's
+    ``encrypted_content`` has to reach it through that.
     """
 
     def test_encrypted_content_is_streamed_as_the_signature_before_the_block_closes(self):
@@ -298,26 +298,28 @@ class TestEncryptedReasoningIsStreamedForReplay:
         ]
         assert chunks[3]["delta"]["signature"] == encrypted_reasoning_signature(_ENCRYPTED_REASONING)
 
-    def test_reasoning_without_summary_streams_a_redacted_thinking_block(self):
+    def test_reasoning_without_summary_streams_an_empty_thinking_block(self):
+        """It streams the way Anthropic streams thinking under ``display: "omitted"``."""
         chunks = _drain_async(
             TestReasoningItemWithoutSummaryText._gpt_turn(
                 reasoning_summary_deltas=[], encrypted_content=_ENCRYPTED_REASONING
             )
         )
 
-        assert [(c["type"], c.get("index")) for c in chunks[1:]] == [
-            ("content_block_start", 0),
-            ("content_block_stop", 0),
-            ("content_block_start", 1),
-            ("content_block_delta", 1),
-            ("content_block_stop", 1),
-            ("message_delta", None),
-            ("message_stop", None),
+        assert [(c["type"], c.get("index"), c.get("delta", {}).get("type")) for c in chunks[1:]] == [
+            ("content_block_start", 0, None),
+            ("content_block_delta", 0, "thinking_delta"),
+            ("content_block_delta", 0, "signature_delta"),
+            ("content_block_stop", 0, None),
+            ("content_block_start", 1, None),
+            ("content_block_delta", 1, "text_delta"),
+            ("content_block_stop", 1, None),
+            ("message_delta", None, None),
+            ("message_stop", None, None),
         ]
-        assert chunks[1]["content_block"] == {
-            "type": "redacted_thinking",
-            "data": encrypted_reasoning_signature(_ENCRYPTED_REASONING),
-        }
+        assert chunks[1]["content_block"] == {"type": "thinking", "thinking": "", "signature": ""}
+        assert chunks[2]["delta"]["thinking"] == ""
+        assert chunks[3]["delta"]["signature"] == encrypted_reasoning_signature(_ENCRYPTED_REASONING)
 
     def test_summary_parts_are_separated_inside_the_one_thinking_block(self):
         """Two summary parts read as two paragraphs, not as one run-on sentence."""

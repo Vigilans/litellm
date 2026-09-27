@@ -2007,13 +2007,16 @@ class TestTranslateResponse:
             }
         ]
 
-    def test_reasoning_without_summary_becomes_redacted_thinking(self):
-        """With summaries off the encrypted reasoning still has to reach the client to be replayed."""
+    def test_reasoning_without_summary_becomes_an_empty_thinking_block(self):
+        """With summaries off the encrypted reasoning still has to reach the client to be replayed.
+
+        The block is what Anthropic returns under ``display: "omitted"``.
+        """
         reasoning = _make_reasoning_item([], encrypted_content=_ENCRYPTED_REASONING)
         response = _make_mock_response(output=[reasoning])
         result: Any = _ADAPTER.translate_response(response)
         assert result["content"] == [
-            {"type": "redacted_thinking", "data": encrypted_reasoning_signature(_ENCRYPTED_REASONING)}
+            {"type": "thinking", "thinking": "", "signature": encrypted_reasoning_signature(_ENCRYPTED_REASONING)}
         ]
 
     def test_dict_reasoning_item_carries_its_encrypted_content(self):
@@ -2052,7 +2055,7 @@ class TestTranslateResponse:
             }
         ]
 
-    def test_redacted_reasoning_round_trip_replays_the_encrypted_content(self):
+    def test_reasoning_without_summary_round_trip_replays_the_encrypted_content(self):
         reasoning = _make_reasoning_item([], encrypted_content=_ENCRYPTED_REASONING)
         turn: Any = _ADAPTER.translate_response(_make_mock_response(output=[reasoning]))
 
@@ -2081,7 +2084,7 @@ class TestTranslateResponse:
             (["Part one."], _ENCRYPTED_REASONING),
             ([], _ENCRYPTED_REASONING),
         ],
-        ids=["unsigned_thinking", "encrypted_thinking", "encrypted_redacted_thinking"],
+        ids=["unsigned_thinking", "encrypted_thinking", "encrypted_empty_thinking"],
     )
     def test_thinking_blocks_are_dropped_when_replayed_to_anthropic(self, summaries, encrypted_content):
         """Replaying this turn to an Anthropic model must not send a signature it cannot verify."""

@@ -66,7 +66,6 @@ from litellm.types.llms.anthropic import (
     AnthropicMcpToolset,
     AnthropicMessagesRequest,
     AnthropicMessagesToolChoice,
-    AnthropicResponseContentBlockRedactedThinking,
     AnthropicResponseContentBlockText,
     AnthropicResponseContentBlockThinking,
     AnthropicResponseContentBlockToolUse,
@@ -666,10 +665,11 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
     ) -> dict[str, object] | None:  # mutable-ok: API message payload
         """The one Anthropic block for a Responses reasoning item.
 
-        The item's encrypted reasoning rides the block's opaque field (`signature`, or
-        `data` when there is no summary text) so the client echoes it back and the next
-        turn replays the very item OpenAI produced; without it the signature stays empty,
-        since only Anthropic can sign a thinking block.
+        The item's encrypted reasoning rides the block's `signature` so the client echoes
+        it back and the next turn replays the very item OpenAI produced; without it the
+        signature stays empty, since only Anthropic can sign a thinking block. An item
+        without summary text keeps its signature on an empty thinking block, the shape
+        Anthropic returns thinking in under `display: "omitted"`.
         """
         text: Final = REASONING_SUMMARY_PART_SEPARATOR.join(
             part_text for part in summary if (part_text := cls._summary_part_text(part))
@@ -679,8 +679,6 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
                 return None
             return AnthropicResponseContentBlockThinking(type="thinking", thinking=text, signature="").model_dump()
         signature: Final = encrypted_reasoning_signature(encrypted_content)
-        if not text:
-            return AnthropicResponseContentBlockRedactedThinking(type="redacted_thinking", data=signature).model_dump()
         return AnthropicResponseContentBlockThinking(type="thinking", thinking=text, signature=signature).model_dump()
 
     @staticmethod

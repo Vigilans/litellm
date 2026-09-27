@@ -43,7 +43,8 @@ def test_reasoning_replayed_from_the_responses_bridge_never_reaches_anthropic():
             "role": "assistant",
             "content": [
                 {"type": "thinking", "thinking": "plan", "signature": encrypted_reasoning_signature("gAAAA_1")},
-                {"type": "redacted_thinking", "data": encrypted_reasoning_signature("gAAAA_2")},
+                {"type": "thinking", "thinking": "", "signature": encrypted_reasoning_signature("gAAAA_2")},
+                {"type": "redacted_thinking", "data": encrypted_reasoning_signature("gAAAA_3")},
                 {"type": "text", "text": "The answer."},
             ],
         },
@@ -51,7 +52,7 @@ def test_reasoning_replayed_from_the_responses_bridge_never_reaches_anthropic():
     ]
     request = _transform(messages)
     assert request["messages"][1]["content"] == [{"type": "text", "text": "The answer."}]
-    assert len(messages[1]["content"]) == 3
+    assert len(messages[1]["content"]) == 4
 
 
 def test_anthropic_signed_thinking_blocks_are_forwarded_untouched():
