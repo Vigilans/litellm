@@ -663,6 +663,50 @@ async def test_gemini_reasoning_final_http_body(respx_mock, monkeypatch, is_asyn
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_gemini_tool_array_without_items_final_http_body(respx_mock, monkeypatch, is_async):
+    monkeypatch.setattr(Authenticator, "get_api_key", lambda self: "gh.test-key")
+    monkeypatch.setattr(Authenticator, "get_api_base", lambda self: None)
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    api_base = "https://copilot.test"
+    respx_mock.post(f"{api_base}/chat/completions").respond(
+        200,
+        json={
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gemini-3.7-flash",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "batch": {"type": "array"},
+            "items": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    kwargs = {
+        "model": "github_copilot/gemini-3.7-flash",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "api_base": api_base,
+        "tools": [{"type": "function", "function": {"name": "guide", "parameters": parameters}}],
+    }
+    if is_async:
+        await acompletion(**kwargs)
+    else:
+        completion(**kwargs)
+
+    body = json.loads(respx_mock.calls[0].request.content)
+    assert body["tools"][0]["function"]["parameters"]["properties"] == {
+        "batch": {"type": "array", "items": {"type": "object"}},
+        "items": {"type": "array", "items": {"type": "string"}},
+    }
+    assert parameters["properties"]["batch"] == {"type": "array"}
+
+
 def test_copilot_vision_request_header_with_image():
     """Test that Copilot-Vision-Request header is added when messages contain images"""
     config = GithubCopilotConfig()
