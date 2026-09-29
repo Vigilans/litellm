@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 from collections.abc import Collection, Mapping, Sequence
@@ -323,6 +324,18 @@ class GithubCopilotConfig(OpenAIConfig):
         )
         if "gemini" not in model.lower():
             return request
+
+        # Copilot rejects a Gemini tool schema whose array has no items, as Vertex does.
+        from litellm.llms.vertex_ai.common_utils import process_items
+
+        tools: Final = request.get("tools")
+        if isinstance(tools, list):
+            copied_tools: Final = copy.deepcopy(tools)
+            for tool in copied_tools:
+                function = tool.get("function") if isinstance(tool, dict) else None
+                if isinstance(function, dict):
+                    process_items(function.get("parameters"))
+            request["tools"] = copied_tools
 
         reasoning: Final = request.get("reasoning_effort")
         summary: Final = reasoning.get("summary") if isinstance(reasoning, dict) else None
