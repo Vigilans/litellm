@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, chain, groupby
 from types import MappingProxyType
-from typing import Final, TypeAlias, cast
+from typing import Final, Literal, TypeAlias, cast
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -33,7 +33,10 @@ from litellm.litellm_core_utils.reasoning_effort_utils import (
     reasoning_effort_from_thinking,
     requested_reasoning_effort_or,
 )
-from litellm.llms.anthropic.common_utils import system_without_claude_code_billing_header
+from litellm.llms.anthropic.common_utils import (
+    is_claude_code_user_agent,
+    system_without_claude_code_billing_header,
+)
 from litellm.llms.anthropic.messages.convertible_blocks import tool_result_text_parts
 from litellm.llms.anthropic.messages.deferred_tools import (
     DeferredToolsMode,
@@ -69,6 +72,7 @@ from litellm.types.llms.anthropic import (
     AnthropicResponseContentBlockText,
     AnthropicResponseContentBlockThinking,
     AnthropicResponseContentBlockToolUse,
+    AnthropicSystemMessageContent,
 )
 from litellm.types.llms.anthropic_messages.anthropic_response import (
     AnthropicMessagesResponse,
@@ -769,16 +773,68 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
             },
         )
 
+    @staticmethod
+    def _is_standalone_system_reminder(text: object) -> bool:
+        if not isinstance(text, str):
+            return False
+        stripped: Final = text.strip()
+        opening: Final = "<system-reminder>"
+        closing: Final = "</system-reminder>"
+        return (
+            stripped.startswith(opening)
+            and stripped.endswith(closing)
+            and stripped.count(opening) == 1
+            and stripped.count(closing) == 1
+        )
+
+    @classmethod
+    def _is_standalone_reminder_block(cls, block: object) -> bool:
+        if not isinstance(block, Mapping):
+            return False
+        mapping: Final = cast(Mapping[str, object], block)  # cast-ok: untrusted client payload
+        return mapping.get("type") == "text" and cls._is_standalone_system_reminder(mapping.get("text"))
+
+    @classmethod
+    def _split_claude_code_reminder_message(
+        cls, message: AllAnthropicPassThroughMessageValues
+    ) -> Iterator[AllAnthropicPassThroughMessageValues]:
+        if message["role"] != "user":
+            yield message
+            return
+        content: Final = message["content"]
+        if isinstance(content, str):
+            if cls._is_standalone_system_reminder(content):
+                yield {"role": "system", "content": content}  # mutable-ok: API message payload
+            else:
+                yield message
+            return
+        if not isinstance(content, list) or not any(cls._is_standalone_reminder_block(block) for block in content):
+            yield message
+            return
+        for is_reminder, group in groupby(content, cls._is_standalone_reminder_block):
+            if is_reminder:
+                for block in group:
+                    yield {  # mutable-ok: API message payload
+                        "role": "system",
+                        "content": [
+                            cast(AnthropicSystemMessageContent, block),  # cast-ok: matched reminder text block
+                        ],
+                    }
+            else:
+                yield {"role": "user", "content": list(group)}  # mutable-ok: API message payload
+
     def translate_messages_to_responses_input(
         self,
         messages: list[AllAnthropicPassThroughMessageValues],
         tool_search: ToolSearchReplay | None = None,
+        *,
+        system_role: Literal["system", "developer"] = "system",
     ) -> list[dict[str, object]]:
         """
         Convert Anthropic messages list to Responses API `input` items.
 
         Mapping:
-          system text        -> message(role=system, input_text)
+          system text        -> message(role=system/developer, input_text)
           user text          -> message(role=user, input_text)
           user image         -> message(role=user, input_image)
           user document      -> message(role=user, input_file)
@@ -797,7 +853,7 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
                     input_items.append(
                         {
                             "type": "message",
-                            "role": "system",
+                            "role": system_role,
                             "content": system_parts,
                         }
                     )
@@ -1221,6 +1277,7 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         deferred_tools: DeferredToolsMode = "drop",
         default_effort: str | None = None,
         unset_effort: str = ANTHROPIC_DEFAULT_EFFORT,
+        client_user_agent: str | None = None,
     ) -> dict[str, object]:
         """
         Translate a full Anthropic /v1/messages request dict to
@@ -1241,15 +1298,22 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         tools: Final = anthropic_request.get("tools")
         request_tools: Final = cast(list[AllAnthropicToolsValues], tools or [])
         tool_search_name: Final = client_tool_search_name(request_tools) if deferred_tools == "native" else None
+        claude_code: Final = client_user_agent is not None and is_claude_code_user_agent(client_user_agent)
+        normalized_messages: Final = (
+            list(chain.from_iterable(self._split_claude_code_reminder_message(message) for message in messages_list))
+            if claude_code
+            else messages_list
+        )
         input_items: Final = self.translate_messages_to_responses_input(
-            messages_list,
+            normalized_messages,
             None
             if tool_search_name is None
             else self.tool_search_replay(
-                messages_list,
+                normalized_messages,
                 cast(Sequence[Mapping[str, object]], request_tools),  # cast-ok: TypedDict upcast
                 tool_search_name,
             ),
+            system_role="developer" if claude_code else "system",
         )
         system: Final = system_without_claude_code_billing_header(anthropic_request.get("system"))
         developer_parts: Final = (

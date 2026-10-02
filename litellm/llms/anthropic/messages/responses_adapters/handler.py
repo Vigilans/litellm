@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Mappin
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import partial
-from typing import Final, TypeAlias
+from typing import Final, TypeAlias, cast
 
 from pydantic import TypeAdapter, ValidationError
 from typing_extensions import assert_never
@@ -705,6 +705,12 @@ def _build_responses_kwargs(
     drop_params: Final = drops_unsupported_params(forwarded_kwargs.get("drop_params"))
     auto_summary_level: Final = auto_reasoning_summary(model, forwarded_kwargs.get("custom_llm_provider"))
     deployment_effort: Final = reasoning_effort_level(forwarded_kwargs.get("reasoning_effort"))
+    client_metadata: Final = forwarded_kwargs.get("litellm_metadata")
+    client_user_agent: Final = (
+        cast(Mapping[str, object], client_metadata).get("user_agent")  # cast-ok: internal request metadata
+        if isinstance(client_metadata, Mapping)
+        else None
+    )
     responses_kwargs: Final = _ADAPTER.translate_request(
         anthropic_request,
         include_encrypted_reasoning=_provider_returns_encrypted_reasoning(
@@ -724,6 +730,7 @@ def _build_responses_kwargs(
             optional_str(forwarded_kwargs.get("custom_llm_provider")),
             deployment_model_info=model_info_with_request_base_model(forwarded_kwargs),
         ),
+        client_user_agent=client_user_agent if isinstance(client_user_agent, str) else None,
     )
 
     caller_extra_body: Final = as_str_mapping(forwarded_kwargs.get("extra_body")) or {}

@@ -104,6 +104,66 @@ def test_pasted_image_reaches_a_responses_server_that_requires_image_detail(
         )
 
 
+@pytest.mark.parametrize("client_user_agent", [None, "claude-cli/2.1.286", "claude-code/2.1.286"])
+def test_claude_code_reminder_roles_follow_http_user_agent(gateway: Gateway, client_user_agent: str | None) -> None:
+    identity: Final = f"openai-reminder-{uuid.uuid4().hex}"
+    reminder: Final = " \n<system-reminder>\n# AGENTS.md\nKeep changes focused.\n</system-reminder>\n"
+    marker: Final = {"mode": "explicit"}
+    reminder_role: Final = "developer" if client_user_agent else "user"
+    system_role: Final = "developer" if client_user_agent else "system"
+    reminder_part: Final = {"type": "input_text", "text": reminder, "prompt_cache_breakpoint": marker}
+    user_part: Final = {"type": "input_text", "text": "Fix the test."}
+    first_items: Final = (
+        [
+            {"type": "message", "role": reminder_role, "content": [reminder_part]},
+            {"type": "message", "role": "user", "content": [user_part]},
+        ]
+        if client_user_agent
+        else [{"type": "message", "role": "user", "content": [reminder_part, user_part]}]
+    )
+
+    def respond(request: Request) -> Reply:
+        assert request.method == "POST"
+        assert request.target == "/responses"
+        body: Final = _JSON_OBJECT.validate_json(request.body)
+        assert body["instructions"] == "You are a coding agent."
+        assert body["input"] == [
+            *first_items,
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Understood."}]},
+            {"type": "message", "role": system_role, "content": [{"type": "input_text", "text": _CORRECTION}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Continue."}]},
+        ], body
+        return Reply(body=_responses_reply(identity, "Done."))
+
+    gateway.client.headers.pop("user-agent", None)
+    with wire_server(respond) as wire, gateway.scenario() as scenario:
+        model: Final = scenario.model(model=f"openai/{_BACKEND}", api_base=wire.url, api_key=_API_KEY)
+        response: Final = gateway.request(
+            "POST",
+            "/v1/messages",
+            {
+                "model": model,
+                "max_tokens": 64,
+                "system": "You are a coding agent.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": reminder, "prompt_cache_breakpoint": marker},
+                            {"type": "text", "text": "Fix the test."},
+                        ],
+                    },
+                    {"role": "assistant", "content": "Understood."},
+                    {"role": "system", "content": _CORRECTION},
+                    {"role": "user", "content": "Continue."},
+                ],
+            },
+            headers={"User-Agent": client_user_agent} if client_user_agent else {},
+        )
+        assert response.status_code == 200, response.text
+        payload: Final = _JSON_OBJECT.validate_json(response.content)
+        assert payload["content"] == [{"type": "text", "text": "Done."}], response.text
+        assert [(request.method, request.target) for request in wire.drain()] == [("POST", "/responses")]
 @pytest.mark.covers("providers.anthropic_messages_openai_bridge.midturn_system_correction_reaches_the_wire")
 def test_midturn_system_correction_is_forwarded_to_openai_responses(gateway: Gateway) -> None:
     identity: Final = f"openai-midturn-system-{uuid.uuid4().hex}"

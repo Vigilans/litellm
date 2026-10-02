@@ -7,6 +7,7 @@ import copy
 import json
 import os
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any, Dict, Final, List, Literal, cast
 from unittest.mock import MagicMock
 
@@ -530,6 +531,180 @@ class TestOutputConfigStructuredOutput:
 # Helper: cast plain dicts to the expected type so call sites stay clean.
 def _translate_messages(messages: List[Any]) -> List[Dict[str, Any]]:
     return _ADAPTER.translate_messages_to_responses_input(messages)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("client_user_agent", ["claude-cli/2.1.286", "claude-code/2.1.286"])
+@pytest.mark.parametrize("as_block", [False, True])
+def test_claude_code_reminder_preserves_text_and_cache_marker(client_user_agent: str, as_block: bool) -> None:
+    reminder: Final = " \n<system-reminder>\n# AGENTS.md\nKeep changes focused.\n</system-reminder>\t "
+    marker: Final = {"mode": "explicit"}
+    content: Final = [{"type": "text", "text": reminder, "prompt_cache_breakpoint": marker}] if as_block else reminder
+    request: Final = _make_request(
+        system="Base instructions",
+        messages=[{"role": "user", "content": content}, {"role": "system", "content": "Directory instructions"}],
+    )
+    snapshot: Final = deepcopy(request)
+
+    result: Final = _ADAPTER.translate_request(
+        request, preserve_system_instructions=True, client_user_agent=client_user_agent
+    )
+
+    assert result["input"] == [
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [
+                {"type": "input_text", "text": reminder, **({"prompt_cache_breakpoint": marker} if as_block else {})}
+            ],
+        },
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Directory instructions"}]},
+    ]
+    assert result["instructions"] == "Base instructions"
+    assert request == snapshot
+
+
+def test_claude_code_adjacent_reminders_become_separate_developer_messages() -> None:
+    first: Final = "<system-reminder>CLAUDE.md</system-reminder>"
+    second: Final = "<system-reminder>Context</system-reminder>"
+    request: Final = _make_request(
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": first},
+                    {"type": "text", "text": second},
+                    {"type": "text", "text": "Fix the test."},
+                ],
+            }
+        ]
+    )
+
+    result: Final = _ADAPTER.translate_request(request, client_user_agent="claude-cli/2.1.286")
+
+    assert result["input"] == [
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": first}]},
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": second}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix the test."}]},
+    ]
+
+
+@pytest.mark.parametrize("client_user_agent", [None, "python-httpx/0.28", "other claude-cli/2.1.286"])
+def test_claude_code_reminder_requires_client_user_agent(client_user_agent: str | None) -> None:
+    reminder: Final = "<system-reminder>Context</system-reminder>"
+    request: Final = _make_request(
+        messages=[
+            {"role": "user", "content": reminder},
+            {"role": "system", "content": "Directory instructions"},
+        ]
+    )
+
+    result: Final = _ADAPTER.translate_request(request, client_user_agent=client_user_agent)
+
+    assert result["input"] == [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": reminder}]},
+        {"type": "message", "role": "system", "content": [{"type": "input_text", "text": "Directory instructions"}]},
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A quote: <system-reminder>Context</system-reminder>",
+        "<system-reminder>Context</system-reminder> and user text",
+        "<system-reminder>Unclosed",
+        "Unopened</system-reminder>",
+        '<system-reminder source="file">Context</system-reminder>',
+        "<system-reminder>One</system-reminder>body<system-reminder>Two</system-reminder>",
+        "<system-reminder><system-reminder>Nested</system-reminder></system-reminder>",
+    ],
+)
+def test_claude_code_reminder_rejects_non_envelopes(text: str) -> None:
+    request: Final = _make_request(
+        messages=[
+            {"role": "user", "content": text},
+            {"role": "user", "content": [{"type": "text", "text": text}]},
+        ]
+    )
+
+    result: Final = _ADAPTER.translate_request(request, client_user_agent="claude-cli/2.1.286")
+
+    assert result["input"] == [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+    ]
+
+
+def test_claude_code_reminder_splits_only_at_reminders_and_preserves_segment_conversion() -> None:
+    first: Final = "<system-reminder>CLAUDE.md</system-reminder>"
+    second: Final = "<system-reminder>AGENTS.md</system-reminder>"
+    nested: Final = "<system-reminder>Tool data</system-reminder>"
+    request: Final = _make_request(
+        messages=[
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "call_before", "name": "read", "input": {}},
+                    {"type": "tool_use", "id": "call_after", "name": "read", "input": {}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Before"},
+                    {"type": "tool_result", "tool_use_id": "call_before", "content": nested},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "abc123"}},
+                    {"type": "text", "text": first},
+                    {"type": "text", "text": "Between"},
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "call_after",
+                        "content": [
+                            {"type": "text", "text": "Read output"},
+                            {"type": "text", "text": nested},
+                        ],
+                    },
+                    {
+                        "type": "document",
+                        "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERg=="},
+                    },
+                    {"type": "text", "text": second},
+                    {"type": "text", "text": "After"},
+                ],
+            },
+            {"role": "assistant", "content": [{"type": "text", "text": first}]},
+        ]
+    )
+    snapshot: Final = deepcopy(request)
+
+    result: Final = _ADAPTER.translate_request(request, client_user_agent="claude-code/2.1.286")
+
+    assert result["input"] == [
+        {"type": "function_call", "call_id": "call_before", "name": "read", "arguments": "{}"},
+        {"type": "function_call", "call_id": "call_after", "name": "read", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_before", "output": nested},
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Before"},
+                {"type": "input_image", "image_url": "data:image/png;base64,abc123", "detail": "auto"},
+            ],
+        },
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": first}]},
+        {"type": "function_call_output", "call_id": "call_after", "output": f"Read output\n{nested}"},
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Between"},
+                {"type": "input_file", "filename": "document.pdf", "file_data": "data:application/pdf;base64,JVBERg=="},
+            ],
+        },
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": second}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "After"}]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": first}]},
+    ]
+    assert request == snapshot
 
 
 class TestTranslateMessagesToResponsesInput:

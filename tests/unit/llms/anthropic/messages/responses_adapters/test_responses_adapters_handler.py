@@ -453,6 +453,40 @@ def test_build_responses_kwargs_never_asks_the_nested_call_to_replay_a_stream():
     assert responses_kwargs["custom_llm_provider"] == "azure"
 
 
+@pytest.mark.parametrize(
+    "extra_kwargs, expected_reminder_role, expected_system_role",
+    [
+        ({"litellm_metadata": {"user_agent": "claude-cli/2.1.286"}}, "developer", "developer"),
+        ({"litellm_metadata": {"user_agent": "claude-code/2.1.286"}}, "developer", "developer"),
+        ({"litellm_metadata": {"user_agent": "python-httpx/0.28"}}, "user", "system"),
+        ({"litellm_metadata": {"user_agent": None}}, "user", "system"),
+        ({"extra_headers": {"User-Agent": "claude-cli/2.1.286"}}, "user", "system"),
+        ({}, "user", "system"),
+    ],
+)
+def test_claude_code_reminder_uses_only_internal_client_user_agent(
+    extra_kwargs: dict[str, object],
+    expected_reminder_role: str,
+    expected_system_role: str,
+) -> None:
+    reminder: Final = "<system-reminder>Repository instructions</system-reminder>"
+
+    result: Final = _build_responses_kwargs(
+        max_tokens=1024,
+        model="openai/gpt-5.6-luna",
+        messages=[{"role": "user", "content": reminder}, {"role": "system", "content": "Directory instructions"}],
+        metadata={"user_id": CLAUDE_CODE_USER_ID, "user_agent": "claude-cli/2.1.286"},
+        extra_kwargs={"custom_llm_provider": "openai", **extra_kwargs},
+    )
+
+    assert result["input"] == [
+        {"type": "message", "role": expected_reminder_role, "content": [{"type": "input_text", "text": reminder}]},
+        {
+            "type": "message",
+            "role": expected_system_role,
+            "content": [{"type": "input_text", "text": "Directory instructions"}],
+        },
+    ]
 def test_build_responses_kwargs_derives_prompt_cache_key_from_claude_code_session_id():
     responses_kwargs = _build_responses_kwargs(
         max_tokens=1024,
