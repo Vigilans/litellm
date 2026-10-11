@@ -4786,6 +4786,12 @@ class Logging(LiteLLMLoggingBaseClass):
             status="success",
             standard_built_in_tools_params=self.standard_built_in_tools_params,
         )
+        # Native /v1/messages stashes the raw Anthropic JSON here so spend
+        # logs / UI show the authentic shape instead of the chat.completion
+        # reconstruction produced by transform_response / stream_chunk_builder.
+        anthropic_raw = self.model_call_details.get("anthropic_raw_response")
+        if anthropic_raw is not None and payload is not None:
+            payload["response"] = anthropic_raw
         self.callback_duration_ms += (time.time() - _start) * 1000
         return payload
 
@@ -6593,7 +6599,10 @@ class Logging(LiteLLMLoggingBaseClass):
                 )
 
     def _is_pass_through_call(self) -> bool:
-        return self.call_type in (CallTypes.pass_through.value,)
+        return self.call_type in (
+            CallTypes.pass_through.value,
+            CallTypes.anthropic_messages.value,
+        )
 
     def claim_v2_failure(self, eligible: bool) -> bool:
         if not eligible or self.v2_failure_delivered:
@@ -7503,6 +7512,16 @@ class Logging(LiteLLMLoggingBaseClass):
             return bridged if provider_response_id is None else bridged.model_copy(update={"id": provider_response_id})
         httpx_response: Final = self.model_call_details.get("httpx_response", None)
         if httpx_response and isinstance(httpx_response, httpx.Response):
+            # Capture the raw Anthropic JSON before transform_response rewrites
+            # it into a chat.completion-shaped ModelResponse, so SLP["response"]
+            # can preserve the native /v1/messages shape in spend logs.
+            try:
+                raw_anthropic_json = httpx_response.json()
+            except Exception:
+                raw_anthropic_json = None
+            if isinstance(raw_anthropic_json, dict):
+                self.model_call_details["anthropic_raw_response"] = raw_anthropic_json
+
             override: Final = self._native_messages_logging_override
             config: Final = (
                 override[1] if override is not None and override[0] is httpx_response else litellm.AnthropicConfig()

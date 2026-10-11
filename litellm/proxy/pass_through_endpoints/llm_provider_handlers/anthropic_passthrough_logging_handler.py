@@ -30,6 +30,9 @@ from litellm.litellm_core_utils.prompt_templates.common_utils import (
 )
 from litellm.llms.anthropic import get_anthropic_config
 from litellm.llms.anthropic.common_utils import process_anthropic_headers
+from litellm.llms.anthropic.messages.adapters.transformation import (
+    LiteLLMAnthropicMessagesAdapter,
+)
 from litellm.llms.anthropic.messages.stream_assembly import (
     anthropic_sse_events_before_upstream_error,
     build_complete_streaming_response,
@@ -684,6 +687,25 @@ class AnthropicPassthroughLoggingHandler:
             }
         _stamp_refusal_billing(complete_streaming_response, litellm_logging_obj, url_route)
         litellm_logging_obj.record_native_bedrock_guardrail(_bedrock_trace_payload(all_chunks))
+        response_id: Final = AnthropicPassthroughLoggingHandler._extract_response_id_from_anthropic_chunks(all_chunks)
+        if response_id and isinstance(complete_streaming_response, ModelResponse):
+            # Reverse-adapt the aggregated chat.completion ModelResponse back
+            # to Anthropic messages shape so SLP["response"] mirrors the
+            # non-streaming path. Gated on response_id: its presence means a
+            # message_start SSE event was seen, confirming the upstream
+            # stream is Anthropic messages SSE.
+            try:
+                anthropic_shaped = dict(
+                    LiteLLMAnthropicMessagesAdapter().translate_openai_response_to_anthropic(
+                        complete_streaming_response
+                    )
+                )
+                if model:
+                    anthropic_shaped["model"] = model
+                litellm_logging_obj.model_call_details["anthropic_raw_response"] = anthropic_shaped
+            except Exception as e:
+                verbose_proxy_logger.debug("Failed to reverse-adapt streaming response to Anthropic shape: %s", e)
+
         kwargs: Final = AnthropicPassthroughLoggingHandler._create_anthropic_response_logging_payload(
             litellm_model_response=complete_streaming_response,
             model=model,
@@ -691,7 +713,7 @@ class AnthropicPassthroughLoggingHandler:
             start_time=start_time,
             end_time=end_time,
             logging_obj=litellm_logging_obj,
-            response_id=AnthropicPassthroughLoggingHandler._extract_response_id_from_anthropic_chunks(all_chunks),
+            response_id=response_id,
             fallback_model=AnthropicPassthroughLoggingHandler._extract_model_from_anthropic_chunks(all_chunks),
         )
 
