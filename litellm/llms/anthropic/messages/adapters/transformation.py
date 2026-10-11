@@ -1886,9 +1886,15 @@ class LiteLLMAnthropicMessagesAdapter:
             new_content.extend(dict(block) for block in _server_tool_blocks(choice.message))
             # Handle text content
             if choice.message.content is not None and (choice.message.content != "" or not compaction_blocks):
-                new_content.append(
-                    AnthropicResponseContentBlockText(type="text", text=choice.message.content).model_dump()
-                )
+                text_block = AnthropicResponseContentBlockText(type="text", text=choice.message.content).model_dump()
+                # Preserve citations accumulated by the streaming handler into
+                # provider_specific_fields["citations"] so the reverse-adapt
+                # does not silently drop them.
+                psf = getattr(choice.message, "provider_specific_fields", None) or {}
+                citations = psf.get("citations")
+                if citations:
+                    text_block["citations"] = citations
+                new_content.append(text_block)
             if (refusal_text := refusal_reply_text(choice.message)) is not None:
                 new_content.append(AnthropicResponseContentBlockText(type="text", text=refusal_text).model_dump())
             # Handle tool calls (in parallel to text content)

@@ -851,6 +851,11 @@ class ModelResponseIterator:
         self.web_search_results: list[dict[str, object]] = []
         self._web_search_calls: dict[str, object] = {}  # mutable-ok: provider call state by id
 
+        # Accumulate citations from citations_delta events. stream_chunk_builder
+        # uses "last value wins" for list-valued provider_specific_fields keys,
+        # so each emission must carry every citation seen so far.
+        self.citations: list[object] = []  # mutable-ok: accumulated citation deltas
+
         # Accumulate compaction blocks for multi-turn reconstruction
         self.compaction_blocks: list[dict[str, object]] = []
 
@@ -956,7 +961,8 @@ class ModelResponseIterator:
                     },
                 )
         elif "citation" in content_block["delta"]:
-            provider_specific_fields["citation"] = content_block["delta"]["citation"]
+            self.citations.append(content_block["delta"]["citation"])
+            provider_specific_fields["citations"] = self.citations
         elif "thinking" in content_block["delta"] or "signature" in content_block["delta"]:
             thinking_content: Final = content_block["delta"].get("thinking")
             if isinstance(thinking_content, str) and thinking_content:
