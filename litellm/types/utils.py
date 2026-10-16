@@ -4125,6 +4125,7 @@ class StandardPassThroughResponseObject(TypedDict):
 
 
 OPENAI_RESPONSE_HEADERS: Final = [
+    "x-reasoning-included",
     "x-ratelimit-remaining-requests",
     "x-ratelimit-remaining-tokens",
     "x-ratelimit-limit-requests",

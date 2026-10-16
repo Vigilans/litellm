@@ -555,10 +555,13 @@ class BaseResponsesAPIStreamingIterator:
             "api_base": _api_base,
             "custom_llm_provider": custom_llm_provider,
         }
-        response_headers = response.headers if response is not None else {}
-        self._hidden_params["additional_headers"] = process_response_headers(
-            response_headers or {}
-        )  # GUARANTEE OPENAI HEADERS IN RESPONSE
+        response_headers: Final = response.headers if response is not None else {}
+        header_processor: Final = getattr(responses_api_provider_config, "process_response_headers", None)
+        self._hidden_params["additional_headers"] = (
+            header_processor(response_headers)
+            if callable(header_processor)
+            else process_response_headers(response_headers)
+        )
         self._raw_response_headers: Mapping[str, str] = MappingProxyType(dict(response_headers or {}))
 
     def _check_max_streaming_duration(self) -> None:

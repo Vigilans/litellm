@@ -29,6 +29,7 @@ from litellm.litellm_core_utils.core_helpers import UPSTREAM_USAGE_COST, billed_
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.llms.base_llm.responses.transformation import BaseResponsesAPIConfig
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
+from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
 from litellm.llms.bigmodel.responses.transformation import BigModelResponsesAPIConfig
 from litellm.llms.volcengine.responses.transformation import VolcEngineResponsesAPIConfig
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
@@ -1477,6 +1478,7 @@ def _headers_config(*, transform_hidden_params: dict | None = None, usage: dict 
     """Config whose completed event carries a real ResponsesAPIResponse, so the logging copy
     performs a genuine model_dump/model_validate round trip."""
     mock_config = Mock(spec=BaseResponsesAPIConfig)
+    mock_config.process_response_headers = OpenAIResponsesAPIConfig().process_response_headers
 
     def _transform(model, parsed_chunk, logging_obj):
         evt_type = parsed_chunk.get("type")

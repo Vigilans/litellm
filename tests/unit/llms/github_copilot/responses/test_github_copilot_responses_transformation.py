@@ -9,20 +9,91 @@ Source: litellm/llms/github_copilot/responses/transformation.py
 
 import json
 from collections.abc import Callable
-from typing import Final
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import patch, MagicMock
+from typing import Final
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+
 import litellm
 from litellm.litellm_core_utils.get_model_cost_map import get_model_cost_map
-from litellm.types.utils import LlmProviders
-from litellm.utils import ProviderConfigManager
+from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.github_copilot.responses.transformation import (
     GithubCopilotResponsesAPIConfig,
 )
+from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
+from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
+from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
 from litellm.types.llms.openai import ResponsesAPIOptionalRequestParams
+from litellm.types.utils import LlmProviders
+from litellm.utils import ProviderConfigManager
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "config_type,model,upstream_header,expected_header",
+    [
+        (GithubCopilotResponsesAPIConfig, "gpt-6-astra", None, "true"),
+        (GithubCopilotResponsesAPIConfig, "other-model", None, "true"),
+        (OpenAIResponsesAPIConfig, "gpt-6-astra", None, None),
+        (OpenAIResponsesAPIConfig, "gpt-6-astra", "true", "true"),
+        (OpenAIResponsesAPIConfig, "gpt-6-astra", "false", "false"),
+        (GithubCopilotResponsesAPIConfig, "gpt-6-astra", "upstream-value", "upstream-value"),
+    ],
+)
+def test_reasoning_usage_header_reaches_proxy(
+    stream: bool,
+    config_type: type[OpenAIResponsesAPIConfig],
+    model: str,
+    upstream_header: str | None,
+    expected_header: str | None,
+) -> None:
+    config: Final = config_type()
+    raw_response: Final = httpx.Response(
+        200,
+        headers={"x-reasoning-included": upstream_header} if upstream_header is not None else {},
+        json={
+            "id": "resp_header_test",
+            "created_at": 1,
+            "model": model,
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {"input_tokens": 310, "output_tokens": 5, "total_tokens": 315},
+        },
+    )
+    logging_obj: Final = Logging(
+        model=model,
+        messages=[],
+        stream=stream,
+        call_type="aresponses",
+        start_time=datetime(2026, 1, 1),
+        litellm_call_id="reasoning-header-test",
+        function_id="reasoning-header-test",
+    )
+    response: Final = (
+        BaseResponsesAPIStreamingIterator(
+            response=raw_response,
+            model=model,
+            responses_api_provider_config=config,
+            logging_obj=logging_obj,
+            custom_llm_provider=config.custom_llm_provider.value,
+        )
+        if stream
+        else config.transform_response_api_response(model=model, raw_response=raw_response, logging_obj=logging_obj)
+    )
+    headers: Final = ProxyBaseLLMRequestProcessing.get_custom_headers(
+        user_api_key_dict=UserAPIKeyAuth(),
+        **response._hidden_params["additional_headers"],
+    )
+
+    assert headers.get("x-reasoning-included") == expected_header
+    assert raw_response.headers.get("x-reasoning-included") == upstream_header
 
 
 @pytest.fixture(autouse=True)

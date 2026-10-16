@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, cast, get_args
 
 import httpx
 
-from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping
+from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, process_response_headers
 from litellm.types.llms.openai import (
     ResponseInputParam,
     ResponsesAPIOptionalRequestParams,
@@ -99,6 +99,8 @@ class BaseResponsesAPIConfig(ABC):
     def supports_streamed_retrieval(self) -> bool:
         return self.custom_llm_provider in (LlmProviders.OPENAI, LlmProviders.AZURE, LlmProviders.AZURE_AI)
 
+    def process_response_headers(self, response_headers: httpx.Headers | dict[str, str]) -> dict[str, str]:
+        return process_response_headers(response_headers)
     def sign_request(
         self,
         headers: dict,
