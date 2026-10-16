@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Final, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -24,12 +25,17 @@ from litellm.llms.bedrock_mantle.responses.transformation import BedrockMantleRe
 from litellm.llms.chatgpt.responses.transformation import ChatGPTResponsesAPIConfig
 from litellm.llms.databricks.responses.transformation import DatabricksResponsesAPIConfig
 from litellm.llms.fireworks_ai.responses.transformation import FireworksAIResponsesAPIConfig
+from litellm.llms.github_copilot.responses.transformation import GithubCopilotResponsesAPIConfig
 from litellm.llms.hosted_vllm.responses.transformation import HostedVLLMResponsesAPIConfig
 from litellm.llms.litellm_proxy.responses.transformation import LiteLLMProxyResponsesAPIConfig
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
 from litellm.llms.openrouter.responses.transformation import OpenRouterResponsesAPIConfig
 from litellm.llms.vertex_ai.gemini.web_search_calls import gemini_web_search_calls
 from litellm.llms.xai.responses.transformation import XAIResponsesAPIConfig
+from litellm.responses.anthropic_messages_transformation.tool_translation import ToolTranslationContext
+from litellm.responses.anthropic_messages_transformation.transformation import (
+    translate_anthropic_messages_response_to_responses_api_response,
+)
 from litellm.responses.litellm_completion_transformation.transformation import LiteLLMCompletionResponsesConfig
 from litellm.responses.utils import ResponsesAPIRequestUtils
 from litellm.types.llms.openai import (
@@ -664,6 +670,72 @@ class TestOpenAIResponsesAPIConfig:
         assert result["input"][5]["id"] == "msg_1"
         assert replayed_input[1]["id"] == "toolu_01Foreign"
         assert replayed_input[3]["id"] == "srvtoolu_01Foreign"
+
+    @pytest.mark.parametrize(
+        "config_class",
+        [OpenAIResponsesAPIConfig, AzureOpenAIResponsesAPIConfig, GithubCopilotResponsesAPIConfig],
+    )
+    def test_claude_reasoning_replays_as_summary_on_gpt(self, config_class: type[OpenAIResponsesAPIConfig]) -> None:
+        """Codex replays the Messages bridge's signed reasoning after switching to GPT."""
+        claude_response: Final = translate_anthropic_messages_response_to_responses_api_response(
+            response={
+                "id": "msg_claude",
+                "model": "claude-opus-5.5",
+                "content": [
+                    {"type": "thinking", "thinking": "readable reasoning", "signature": "claude-signature"},
+                    {"type": "redacted_thinking", "data": "claude-redacted"},
+                    {"type": "text", "text": "previous answer"},
+                ],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+            tool_context=ToolTranslationContext(),
+            request={},
+            created_at=0,
+        ).model_dump(exclude_none=True, exclude={"output": {"__all__": {"status"}}})
+        native_reasoning: Final = [
+            {"type": "reasoning", "id": "rs_native", "summary": [], "encrypted_content": "gpt-ciphertext"},
+            {"type": "reasoning", "id": "opaqueCopilotID", "summary": [], "encrypted_content": "copilot-ciphertext"},
+            {"type": "reasoning", "summary": [], "encrypted_content": "idless-ciphertext"},
+        ]
+        user_message: Final = {"role": "user", "content": "continue"}
+        replayed_input: Final = [*claude_response["output"], *native_reasoning, user_message]
+        original_input: Final = deepcopy(replayed_input)
+
+        result: Final = config_class().transform_responses_api_request(
+            model="gpt-6-astra",
+            input=replayed_input,
+            response_api_optional_request_params={},
+            litellm_params={},
+            headers={},
+        )
+
+        assert result["input"] == [
+            {
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "readable reasoning"}],
+            },
+            claude_response["output"][2],
+            *native_reasoning,
+            user_message,
+        ]
+        assert replayed_input == original_input
+
+    def test_claude_reasoning_keeps_its_signature_for_other_providers(self) -> None:
+        from litellm.llms.openrouter.responses.transformation import OpenRouterResponsesAPIConfig
+
+        replayed_input: Final = [
+            {"type": "reasoning", "id": "msg_claude_0", "summary": [], "encrypted_content": "claude-signature"}
+        ]
+        result: Final = OpenRouterResponsesAPIConfig().transform_responses_api_request(
+            model="anthropic/claude-opus-5.5",
+            input=deepcopy(replayed_input),
+            response_api_optional_request_params={},
+            litellm_params={},
+            headers={},
+        )
+
+        assert result["input"] == replayed_input
 
     def test_transform_keeps_foreign_tool_call_item_ids_for_other_providers(self):
         """Providers reusing this config that do not enforce OpenAI's id

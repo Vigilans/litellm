@@ -798,11 +798,12 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         validated_input: Final = self._validate_input_param(
             self._drop_bridge_minted_items(input), drop_params=drops_params(litellm_params)
         )
+        replayable_input: Final = self._drop_anthropic_reasoning_signatures(validated_input)
         reads_breakpoints: Final = self._reads_prompt_cache_breakpoints(
             model=model, litellm_params=litellm_params, prompt_cache_options=prompt_cache_options
         )
         marker_safe_input: Final = self._input_with_wire_safe_prompt_cache_breakpoints(
-            model=model, input=validated_input, litellm_params=litellm_params, reads_breakpoints=reads_breakpoints
+            model=model, input=replayable_input, litellm_params=litellm_params, reads_breakpoints=reads_breakpoints
         )
         maps_anthropic_tool_search: Final = self._targets_openai_api(litellm_params) and any(
             is_anthropic_tool_search_chat_tool(tool) for tool in tools or ()
@@ -995,6 +996,29 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
             and not (drops_minted_reasoning and is_litellm_minted_reasoning_item(item))
         ]
         return cast("ResponseInputParam", replayable_items)  # cast-ok: the surviving items keep their shape
+
+    def _drop_anthropic_reasoning_signatures(self, input: str | ResponseInputParam) -> str | ResponseInputParam:
+        """The Messages bridge gives Claude reasoning a msg_ ID and a Claude signature.
+        GPT cannot replay either, but can consume the readable reasoning without them.
+        """
+        if self.custom_llm_provider not in (
+            LlmProviders.OPENAI,
+            LlmProviders.AZURE,
+            LlmProviders.GITHUB_COPILOT,
+        ) or not isinstance(input, list):
+            return input
+        stripped: Final = (
+            ResponsesAPIRequestUtils.readable_reasoning(item)
+            if isinstance(item, dict)
+            and item.get("type") == "reasoning"
+            and isinstance(item_id := item.get("id"), str)
+            and item_id.startswith("msg_")
+            else item
+            for item in input
+        )
+        return cast(
+            "ResponseInputParam", [item for item in stripped if item is not None]
+        )  # cast-ok: reasoning keeps its shape
 
     def _drop_foreign_tool_call_item_ids(self, input: str | ResponseInputParam) -> str | ResponseInputParam:
         if self.custom_llm_provider not in _PROVIDERS_VALIDATING_TOOL_CALL_ITEM_IDS or not isinstance(input, list):
