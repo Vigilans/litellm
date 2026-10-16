@@ -19,6 +19,8 @@ from typing import (
 
 from pydantic import TypeAdapter
 
+import httpx
+
 import litellm
 from litellm._logging import verbose_logger
 from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
@@ -140,6 +142,9 @@ class GithubCopilotResponsesAPIConfig(OpenAIResponsesAPIConfig):
         so no transformation is needed.
         """
         return dict(response_api_optional_params)
+
+    def process_response_headers(self, response_headers: httpx.Headers | dict[str, str]) -> dict[str, str]:
+        return {"x-reasoning-included": "true", **super().process_response_headers(response_headers)}
 
     def transform_streaming_response(
         self,
