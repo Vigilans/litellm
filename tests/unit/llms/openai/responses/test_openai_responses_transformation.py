@@ -721,6 +721,42 @@ class TestOpenAIResponsesAPIConfig:
         ]
         assert replayed_input == original_input
 
+    @pytest.mark.parametrize(
+        "call_type, output_type, payload",
+        [
+            ("function_call", "function_call_output", {"arguments": "{}"}),
+            ("custom_tool_call", "custom_tool_call_output", {"input": "echo ready"}),
+        ],
+    )
+    def test_copilot_drops_claude_tool_item_ids(
+        self, call_type: str, output_type: str, payload: dict[str, str]
+    ) -> None:
+        """Claude bridge item IDs fail GPT validation; call IDs still pair calls with outputs."""
+        claude_call: Final = {"type": call_type, "name": "exec", "call_id": "toolu_claude", **payload}
+        claude_output: Final = {"type": output_type, "call_id": "toolu_claude", "output": "ready"}
+        native_call: Final = {**claude_call, "id": "opaque-copilot-item", "call_id": "call_native"}
+        native_output: Final = {"type": output_type, "call_id": "call_native", "output": "ready"}
+        user_message: Final = {"type": "message", "id": "msg_user", "role": "user", "content": "continue"}
+        replayed_input: Final = [
+            {**claude_call, "id": "msg_claude_2"},
+            claude_output,
+            native_call,
+            native_output,
+            user_message,
+        ]
+        original_input: Final = deepcopy(replayed_input)
+
+        result: Final = GithubCopilotResponsesAPIConfig().transform_responses_api_request(
+            model="gpt-6-astra",
+            input=replayed_input,
+            response_api_optional_request_params={},
+            litellm_params={},
+            headers={},
+        )
+
+        assert result["input"] == [claude_call, claude_output, native_call, native_output, user_message]
+        assert replayed_input == original_input
+
     def test_claude_reasoning_keeps_its_signature_for_other_providers(self) -> None:
         from litellm.llms.openrouter.responses.transformation import OpenRouterResponsesAPIConfig
 
