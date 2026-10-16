@@ -114,7 +114,9 @@ def _nested_error_object(
 _NO_TOOL_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
 _MODEL_FAMILIES_REJECTING_TOP_LEVEL_SCHEMA_COMBINATORS: Final = ("gpt-4", "gpt-3.5", "chatgpt-4o", "o1", "o3", "o4")
 _PROVIDERS_WITH_OPENAI_SCHEMA_VALIDATOR: Final = frozenset({LlmProviders.AZURE, LlmProviders.OPENAI})
-_PROVIDERS_VALIDATING_TOOL_CALL_ITEM_IDS: Final = frozenset({LlmProviders.AZURE, LlmProviders.OPENAI})
+_PROVIDERS_VALIDATING_TOOL_CALL_ITEM_IDS: Final = frozenset(
+    {LlmProviders.AZURE, LlmProviders.OPENAI, LlmProviders.GITHUB_COPILOT}
+)
 _PROVIDERS_REPLAYING_ONLY_THEIR_OWN_REASONING: Final = frozenset(
     {LlmProviders.AZURE, LlmProviders.BEDROCK, LlmProviders.BEDROCK_MANTLE, LlmProviders.OPENAI}
 )
@@ -1033,8 +1035,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         sanitized_items: Final = [self._without_foreign_tool_call_item_id(item) for item in input]
         return cast("ResponseInputParam", sanitized_items)  # cast-ok: items keep their shape, minus a rejected id
 
-    @staticmethod
-    def _without_foreign_tool_call_item_id(item: object) -> object:
+    def _without_foreign_tool_call_item_id(self, item: object) -> object:
         fields: Final = _json_object_or_none(item)
         if fields is None:
             return item
@@ -1042,6 +1043,8 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         item_id: Final = fields.get("id")
         genuine_prefix: Final = TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE.get(item_type) if isinstance(item_type, str) else None
         if genuine_prefix is None or not isinstance(item_id, str) or item_id.startswith(genuine_prefix):
+            return item
+        if self.custom_llm_provider == LlmProviders.GITHUB_COPILOT and not item_id.startswith("msg_"):
             return item
         return {key: value for key, value in fields.items() if key != "id"}
 
