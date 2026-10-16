@@ -6,8 +6,8 @@ import os
 import pathlib
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Final, cast
-from unittest.mock import MagicMock, patch
+from typing import Final, List, Optional, Tuple, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import respx
@@ -3276,6 +3276,264 @@ class TestConfiguredInjectionPointsSurviveClientMarks:
         assert processed[0] == {"role": "system", "content": "sys", "cache_control": self.EPHEMERAL}
         assert processed[1] == self.MARKED_MESSAGES[1]
 
+    def test_chat_ttl_override_without_injection_points_rewrites_existing_breakpoints(self):
+        params = {"cache_control_ttl_override": "1h"}
+
+        processed = self._chat(params, copy.deepcopy(self.MARKED_MESSAGES))
+
+        assert processed == [
+            {"role": "system", "content": "sys"},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "hi",
+                        "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                    }
+                ],
+            },
+        ]
+        assert "cache_control_ttl_override" not in params
+
+    @pytest.mark.asyncio
+    async def test_async_chat_ttl_override_rewrites_tool_breakpoints(self):
+        from datetime import datetime
+
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        tools = [copy.deepcopy(self.MARKED_TOOL_TOP_LEVEL), copy.deepcopy(self.MARKED_TOOL_NESTED)]
+        logging = Logging(
+            model="claude-sonnet-4-5",
+            messages=copy.deepcopy(self.CLEAN_MESSAGES),
+            stream=False,
+            call_type="completion",
+            start_time=datetime.now(),
+            litellm_call_id="ttl-override-async",
+            function_id="ttl-override-async",
+        )
+
+        await logging.async_get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=copy.deepcopy(self.CLEAN_MESSAGES),
+            non_default_params={"cache_control_ttl_override": "1h"},
+            prompt_id=None,
+            prompt_variables=None,
+            tools=tools,
+        )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert tools[0]["cache_control"] == one_hour
+        assert tools[1]["function"]["cache_control"] == one_hour
+
+    def test_sync_chat_ttl_override_rewrites_tool_breakpoints(self):
+        from datetime import datetime
+
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        messages = copy.deepcopy(self.CLEAN_MESSAGES)
+        tools = [copy.deepcopy(self.MARKED_TOOL_TOP_LEVEL), copy.deepcopy(self.MARKED_TOOL_NESTED)]
+        logging = Logging(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            stream=False,
+            call_type="completion",
+            start_time=datetime.now(),
+            litellm_call_id="ttl-override-sync",
+            function_id="ttl-override-sync",
+        )
+
+        logging.get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            non_default_params={"cache_control_ttl_override": "1h"},
+            prompt_id=None,
+            prompt_variables=None,
+            tools=tools,
+        )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert tools[0]["cache_control"] == one_hour
+        assert tools[1]["function"]["cache_control"] == one_hour
+
+    def test_sync_chat_ttl_override_runs_after_another_prompt_manager(self):
+        from datetime import datetime
+
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        messages = [
+            copy.deepcopy(self.MARKED_MESSAGES[1]),
+            {"role": "assistant", "content": "ack"},
+            {"role": "user", "content": "latest"},
+        ]
+        tools = [copy.deepcopy(self.MARKED_TOOL_NESTED)]
+        params = {
+            "cache_control_ttl_override": "1h",
+            "cache_control_injection_points": [{"location": "message", "index": -1}],
+            "cache_control": {"type": "ephemeral"},
+            "extra_body": {
+                "system": [{"type": "text", "text": "system", "cache_control": {"type": "ephemeral"}}]
+            },
+        }
+        prompt_manager = MagicMock()
+        prompt_manager.get_chat_completion_prompt.return_value = (
+            "claude-sonnet-4-5",
+            messages,
+            {**params, "extra_body": copy.deepcopy(params["extra_body"]), "temperature": 0.2},
+        )
+        logging = Logging(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            stream=False,
+            call_type="completion",
+            start_time=datetime.now(),
+            litellm_call_id="ttl-override-other-sync",
+            function_id="ttl-override-other-sync",
+        )
+
+        _, processed, returned = logging.get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            non_default_params=params,
+            prompt_id="other",
+            prompt_variables={},
+            prompt_management_logger=prompt_manager,
+            tools=tools,
+        )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert processed[0]["content"][0]["cache_control"] == one_hour
+        assert processed[-1]["cache_control"] == one_hour
+        assert tools[0]["function"]["cache_control"] == one_hour
+        assert returned["cache_control"] == one_hour
+        assert returned["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert params["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert params["temperature"] == 0.2
+        assert "cache_control_injection_points" not in returned
+        assert "cache_control_ttl_override" not in returned
+        assert "cache_control_injection_points" not in params
+        assert "cache_control_ttl_override" not in params
+
+    @pytest.mark.asyncio
+    async def test_async_chat_ttl_override_runs_after_another_prompt_manager(self):
+        from datetime import datetime
+
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        messages = [
+            copy.deepcopy(self.MARKED_MESSAGES[1]),
+            {"role": "assistant", "content": "ack"},
+            {"role": "user", "content": "latest"},
+        ]
+        tools = [copy.deepcopy(self.MARKED_TOOL_NESTED)]
+        params = {
+            "cache_control_ttl_override": "1h",
+            "cache_control_injection_points": [{"location": "message", "index": -1}],
+            "cache_control": {"type": "ephemeral"},
+            "extra_body": {
+                "system": [{"type": "text", "text": "system", "cache_control": {"type": "ephemeral"}}]
+            },
+        }
+        prompt_manager = MagicMock()
+        prompt_manager.async_get_chat_completion_prompt = AsyncMock(
+            return_value=(
+                "claude-sonnet-4-5",
+                messages,
+                {**params, "extra_body": copy.deepcopy(params["extra_body"]), "temperature": 0.2},
+            )
+        )
+        logging = Logging(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            stream=False,
+            call_type="completion",
+            start_time=datetime.now(),
+            litellm_call_id="ttl-override-other-async",
+            function_id="ttl-override-other-async",
+        )
+
+        _, processed, returned = await logging.async_get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=messages,
+            non_default_params=params,
+            prompt_id="other",
+            prompt_variables={},
+            prompt_management_logger=prompt_manager,
+            tools=tools,
+        )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert processed[0]["content"][0]["cache_control"] == one_hour
+        assert processed[-1]["cache_control"] == one_hour
+        assert tools[0]["function"]["cache_control"] == one_hour
+        assert returned["cache_control"] == one_hour
+        assert returned["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert params["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert params["temperature"] == 0.2
+        assert "cache_control_injection_points" not in returned
+        assert "cache_control_ttl_override" not in returned
+        assert "cache_control_injection_points" not in params
+        assert "cache_control_ttl_override" not in params
+
+    @pytest.mark.parametrize("invalid_ttl", ["", False, 0])
+    def test_chat_ttl_override_rejects_falsey_invalid_values(self, invalid_ttl):
+        from datetime import datetime
+
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        logging = Logging(
+            model="claude-sonnet-4-5",
+            messages=copy.deepcopy(self.MARKED_MESSAGES),
+            stream=False,
+            call_type="completion",
+            start_time=datetime.now(),
+            litellm_call_id="ttl-override-invalid",
+            function_id="ttl-override-invalid",
+        )
+        params = {"cache_control_ttl_override": invalid_ttl}
+
+        assert logging.should_run_prompt_management_hooks(non_default_params=params)
+        with pytest.raises(ValueError, match="cache_control_ttl_override must be '5m' or '1h'"):
+            logging.get_chat_completion_prompt(
+                model="claude-sonnet-4-5",
+                messages=copy.deepcopy(self.MARKED_MESSAGES),
+                non_default_params=params,
+                prompt_id=None,
+                prompt_variables=None,
+            )
+
+    def test_chat_ttl_override_survives_a_deferred_system_injection(self):
+        params = {
+            CARRY_UNMATCHED_MESSAGE_POINTS: True,
+            "cache_control_ttl_override": "1h",
+            "cache_control_injection_points": [
+                {"location": "message", "role": "system"},
+                {"location": "message", "index": -1},
+            ],
+        }
+
+        _, provisional, carried = AnthropicCacheControlHook().get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=[{"role": "user", "content": "latest"}],
+            non_default_params=params,
+            prompt_id=None,
+            prompt_variables=None,
+            dynamic_callback_params={},
+        )
+        _, final, returned = AnthropicCacheControlHook().get_chat_completion_prompt(
+            model="claude-sonnet-4-5",
+            messages=[{"role": "system", "content": "instructions"}, *provisional],
+            non_default_params=carried,
+            prompt_id=None,
+            prompt_variables=None,
+            dynamic_callback_params={},
+        )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert final[0]["cache_control"] == one_hour
+        assert final[1]["cache_control"] == one_hour
+        assert returned == {}
+
     @pytest.mark.parametrize(
         "tool", [MARKED_TOOL_TOP_LEVEL, MARKED_TOOL_NESTED], ids=["top_level", "nested_in_function"]
     )
@@ -3367,6 +3625,126 @@ class TestConfiguredInjectionPointsSurviveClientMarks:
             {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": self.EPHEMERAL}]}
         ]
         assert result_sys == system
+
+    def test_v1_messages_ttl_override_rewrites_client_and_injected_breakpoints(self):
+        system = [
+            {"type": "text", "text": "harness", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "environment", "cache_control": {"type": "ephemeral"}},
+        ]
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": f"turn {i}"}]}
+            for i in range(7)
+        ]
+        messages[6]["content"].append(
+            {"type": "text", "text": "checkpoint", "cache_control": {"type": "ephemeral"}}
+        )
+        messages.append({"role": "user", "content": [{"type": "text", "text": "continue"}]})
+        kwargs = {
+            "cache_control_injection_points": [
+                {
+                    "location": "message",
+                    "role": "system",
+                    "control": {"type": "ephemeral", "ttl": "1h"},
+                },
+                {
+                    "location": "message",
+                    "index": -1,
+                    "control": {"type": "ephemeral", "ttl": "1h"},
+                },
+            ],
+            "cache_control_ttl_override": "1h",
+        }
+
+        result_msgs, result_sys = self._inject(copy.deepcopy(messages), kwargs, system=copy.deepcopy(system))
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert result_sys == [
+            {"type": "text", "text": "harness", "cache_control": one_hour},
+            {"type": "text", "text": "environment", "cache_control": one_hour},
+        ]
+        assert result_msgs[6]["content"][-1]["cache_control"] == one_hour
+        assert result_msgs[7]["content"][-1]["cache_control"] == one_hour
+        assert "cache_control_injection_points" not in kwargs
+        assert "cache_control_ttl_override" not in kwargs
+
+    def test_v1_messages_ttl_override_without_injection_points_only_rewrites_existing_breakpoints(self):
+        system = [{"type": "text", "text": "system", "cache_control": {"type": "ephemeral"}}]
+        messages = [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "history", "cache_control": {"type": "ephemeral"}}],
+            },
+            {"role": "user", "content": [{"type": "text", "text": "latest"}]},
+        ]
+        kwargs = {"cache_control_ttl_override": "1h"}
+
+        result_msgs, result_sys = self._inject(copy.deepcopy(messages), kwargs, system=copy.deepcopy(system))
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert result_sys == [{"type": "text", "text": "system", "cache_control": one_hour}]
+        assert result_msgs[0]["content"][-1]["cache_control"] == one_hour
+        assert "cache_control" not in result_msgs[1]["content"][-1]
+        assert "cache_control_ttl_override" not in kwargs
+
+    def test_v1_messages_ttl_override_rejects_an_unsupported_ttl(self):
+        kwargs = {"cache_control_ttl_override": "2h"}
+
+        with pytest.raises(ValueError, match="cache_control_ttl_override must be '5m' or '1h'"):
+            self._inject(copy.deepcopy(self.V1_MESSAGES), kwargs)
+
+    def test_v1_messages_ttl_override_rewrites_every_native_request_carrier(self):
+        tools = [copy.deepcopy(self.MARKED_V1_TOOL)]
+        kwargs = {
+            "cache_control_ttl_override": "1h",
+            "cache_control": {"type": "ephemeral"},
+            "extra_body": {
+                "system": [{"type": "text", "text": "extra system", "cache_control": {"type": "ephemeral"}}],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "extra message", "cache_control": {"type": "ephemeral"}}
+                        ],
+                    }
+                ],
+                "tools": [copy.deepcopy(self.MARKED_V1_TOOL)],
+            },
+        }
+
+        self._inject(copy.deepcopy(self.V1_MESSAGES), kwargs, tools=tools)
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert tools[0]["cache_control"] == one_hour
+        assert kwargs["cache_control"] == one_hour
+        assert kwargs["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert kwargs["extra_body"]["messages"][0]["content"][0]["cache_control"] == one_hour
+        assert kwargs["extra_body"]["tools"][0]["cache_control"] == one_hour
+
+    def test_v1_messages_ttl_override_does_not_rewrite_tool_input_data(self):
+        messages = [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "lookup",
+                        "cache_control": {"type": "ephemeral"},
+                        "input": {
+                            "cache_control": {"type": "ephemeral"},
+                            "value": "application data",
+                        },
+                    }
+                ],
+            }
+        ]
+        kwargs = {"cache_control_ttl_override": "1h"}
+
+        result, _ = self._inject(copy.deepcopy(messages), kwargs)
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        assert result[0]["content"][0]["cache_control"] == one_hour
+        assert result[0]["content"][0]["input"]["cache_control"] == {"type": "ephemeral"}
 
     def test_v1_messages_configured_point_applies_when_tools_marked(self):
         kwargs = {"cache_control_injection_points": copy.deepcopy(self.CONFIGURED)}

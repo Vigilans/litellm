@@ -6394,6 +6394,7 @@ def completion(
             non_default_params=non_default_params,
             prompt_id=prompt_id,
             prompt_variables=prompt_variables,
+            tools=tools,
             prompt_label=cast(str | None, kwargs.get("prompt_label", None)),  # cast-ok: read from untyped kwargs
             prompt_version=cast(int | None, kwargs.get("prompt_version", None)),  # cast-ok: read from untyped kwargs
             request_kwargs=kwargs,

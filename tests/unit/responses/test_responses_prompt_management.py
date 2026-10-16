@@ -144,6 +144,91 @@ def _make_cache_control_case() -> tuple[
 
 class TestResponsesAPIPromptManagement:
 
+    def test_sync_dispatches_replacement_params_from_prompt_manager(self):
+        original_extra_body = {
+            "system": [{"type": "text", "text": "Original", "cache_control": {"type": "ephemeral"}}]
+        }
+        replacement_extra_body = {
+            "system": [
+                {
+                    "type": "text",
+                    "text": "Replacement",
+                    "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                }
+            ]
+        }
+        logging_obj = _make_logging_obj(
+            merged_model="openai/gpt-4o",
+            merged_messages=[{"role": "user", "content": "Hi"}],  # type: ignore[list-item]
+            merged_optional_params={"extra_body": replacement_extra_body, "temperature": 0.2},
+        )
+
+        patches = _patch_responses_dispatch()
+        with patches[0], patches[1], patches[2] as dispatch:
+            import litellm
+
+            litellm.responses(
+                input="Hi",
+                model="openai/gpt-4o",
+                prompt_id="replacement-params",
+                extra_body=original_extra_body,
+                cache_control_ttl_override="1h",
+                cache_control_injection_points=[{"location": "message", "index": -1}],
+                use_chat_completions_api=True,
+                litellm_logging_obj=logging_obj,
+            )
+
+        call = dispatch.call_args.kwargs
+        request_kwargs = call["request_kwargs"]
+        assert request_kwargs["extra_body"] == replacement_extra_body
+        assert call["responses_api_request"]["temperature"] == 0.2
+        assert "cache_control_ttl_override" not in request_kwargs
+        assert "cache_control_injection_points" not in request_kwargs
+
+    def test_sync_normalizes_tools_and_named_extra_body_before_bridge(self):
+        tools = (
+            {
+                "type": "function",
+                "name": "lookup",
+                "description": "Lookup a value",
+                "parameters": {"type": "object", "properties": {}},
+                "cache_control": {"type": "ephemeral"},
+            },
+        )
+        extra_body = {
+            "system": [{"type": "text", "text": "System", "cache_control": {"type": "ephemeral"}}]
+        }
+        logging_obj = LiteLLMLoggingObj(
+            model="minimax/claude-fable-5-1",
+            messages=[],
+            stream=False,
+            call_type="responses",
+            start_time=datetime.now(),
+            litellm_call_id="responses-cache-sync",
+            function_id="responses-cache-sync",
+        )
+
+        patches = _patch_responses_dispatch()
+        with patches[0], patches[1], patches[2] as dispatch:
+            import litellm
+
+            litellm.responses(
+                input="Hi",
+                model="minimax/claude-fable-5-1",
+                tools=tools,  # type: ignore[arg-type]
+                extra_body=extra_body,
+                cache_control_ttl_override="1h",
+                use_chat_completions_api=True,
+                litellm_logging_obj=logging_obj,
+            )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        call = dispatch.call_args.kwargs
+        request_kwargs = call["request_kwargs"]
+        assert call["responses_api_request"]["tools"][0]["cache_control"] == one_hour
+        assert request_kwargs["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert "cache_control_ttl_override" not in request_kwargs
+
     def test_str_input_coerced_and_merged(self):
         """[A] str input is wrapped into a message list before being passed to the hook."""
         template_messages: List[AllMessageValues] = [
@@ -424,6 +509,79 @@ class TestAsyncResponsesAPIPromptManagement:
     via an internal kwarg. The sync responses() path sees no prompt_id and
     skips the sync hook entirely — preventing double-merge of template messages.
     """
+
+    @pytest.mark.asyncio
+    async def test_async_handoff_deduplicates_replacement_named_params(self):
+        logging_obj = _make_logging_obj(
+            merged_model="openai/gpt-4o",
+            merged_messages=[{"role": "user", "content": "Hi"}],  # type: ignore[list-item]
+            merged_optional_params={"temperature": 0.2},
+        )
+
+        async def prompt_manager_side_effect(**kwargs):
+            kwargs["non_default_params"]["temperature"] = 0.2
+            return "openai/gpt-4o", [{"role": "user", "content": "Hi"}], {"temperature": 0.2}
+
+        logging_obj.async_get_chat_completion_prompt.side_effect = prompt_manager_side_effect
+        patches = _patch_responses_dispatch()
+        with patches[0], patches[1], patches[2] as dispatch:
+            import litellm
+
+            await litellm.aresponses(
+                input="Hi",
+                model="openai/gpt-4o",
+                prompt_id="replacement-temperature",
+                use_chat_completions_api=True,
+                litellm_logging_obj=logging_obj,
+            )
+
+        assert dispatch.call_args.kwargs["responses_api_request"]["temperature"] == 0.2
+
+    @pytest.mark.asyncio
+    async def test_async_normalizes_generator_tools_and_named_extra_body_before_bridge(self):
+        tools = (
+            {
+                "type": "function",
+                "name": "lookup",
+                "description": "Lookup a value",
+                "parameters": {"type": "object", "properties": {}},
+                "cache_control": {"type": "ephemeral"},
+            }
+            for _ in range(1)
+        )
+        extra_body = {
+            "system": [{"type": "text", "text": "System", "cache_control": {"type": "ephemeral"}}]
+        }
+        logging_obj = LiteLLMLoggingObj(
+            model="minimax/claude-fable-5-1",
+            messages=[],
+            stream=False,
+            call_type="aresponses",
+            start_time=datetime.now(),
+            litellm_call_id="responses-cache-async",
+            function_id="responses-cache-async",
+        )
+
+        patches = _patch_responses_dispatch()
+        with patches[0], patches[1], patches[2] as dispatch:
+            import litellm
+
+            await litellm.aresponses(
+                input="Hi",
+                model="minimax/claude-fable-5-1",
+                tools=tools,  # type: ignore[arg-type]
+                extra_body=extra_body,
+                cache_control_ttl_override="1h",
+                use_chat_completions_api=True,
+                litellm_logging_obj=logging_obj,
+            )
+
+        one_hour = {"type": "ephemeral", "ttl": "1h"}
+        call = dispatch.call_args.kwargs
+        request_kwargs = call["request_kwargs"]
+        assert call["responses_api_request"]["tools"][0]["cache_control"] == one_hour
+        assert request_kwargs["extra_body"]["system"][0]["cache_control"] == one_hour
+        assert "cache_control_ttl_override" not in request_kwargs
 
     @pytest.mark.asyncio
     async def test_async_calls_async_hook_not_sync(self):

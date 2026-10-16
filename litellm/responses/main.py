@@ -891,6 +891,39 @@ def _chat_bridge_prompt_kwargs(
     )
 
 
+_RESPONSES_NAMED_PARAMS: Final = frozenset(
+    {
+        "input",
+        "model",
+        "include",
+        "instructions",
+        "max_output_tokens",
+        "prompt",
+        "metadata",
+        "parallel_tool_calls",
+        "previous_response_id",
+        "reasoning",
+        "store",
+        "background",
+        "stream",
+        "temperature",
+        "text",
+        "tool_choice",
+        "tools",
+        "top_p",
+        "truncation",
+        "user",
+        "extra_headers",
+        "extra_query",
+        "extra_body",
+        "timeout",
+        "custom_llm_provider",
+        "service_tier",
+        "safety_identifier",
+    }
+)
+
+
 def _resolve_responses_api_provider_config(
     model: str, custom_llm_provider: str, model_info: object, api_base: str | None
 ) -> BaseResponsesAPIConfig | None:
@@ -1218,6 +1251,9 @@ async def aresponses(
     Async: Handles responses API requests by reusing the synchronous function
     """
     local_vars: Final = locals()
+    if tools is not None and not isinstance(tools, list):
+        tools = list(tools)
+        local_vars["tools"] = tools
     try:
         loop: Final = asyncio.get_event_loop()
         kwargs["aresponses"] = True
@@ -1264,6 +1300,8 @@ async def aresponses(
             client_input: Final = ResponsesAPIRequestUtils.responses_input_to_chat_messages(input)
             client_messages_before_the_hook: Final = tuple(client_input)
             hook_api_base: Final = _api_base_kwarg(kwargs)
+            if extra_body is not None:
+                kwargs["extra_body"] = extra_body
             with _prompt_management_sees_a_provisional_message_list(
                 kwargs,
                 bridged=will_bridge_to_chat_completions(
@@ -1289,10 +1327,18 @@ async def aresponses(
                     non_default_params=kwargs,
                     prompt_id=prompt_id,
                     prompt_variables=prompt_variables,
+                    tools=tools,
                     prompt_label=str_param(kwargs, "prompt_label"),
                     prompt_version=_prompt_version_of(kwargs.get("prompt_version", None)),
                     request_kwargs=kwargs,
                 )
+            merged_optional_params = dict(merged_optional_params)
+            merged_extra_body: Final = merged_optional_params.pop("extra_body", None)
+            extra_body = cast(
+                dict[str, object] | None,
+                merged_extra_body if isinstance(merged_extra_body, dict) else kwargs.pop("extra_body", extra_body),
+            )
+            kwargs.pop("extra_body", None)
             input = cast(
                 str | ResponseInputParam,
                 ResponsesAPIRequestUtils.merge_prompt_management_input(
@@ -1326,6 +1372,8 @@ async def aresponses(
                     merged_optional_params,
                 ),
             )
+            for named_param in _RESPONSES_NAMED_PARAMS:
+                kwargs.pop(named_param, None)
 
         func: Final = partial(
             responses,
@@ -1475,6 +1523,9 @@ def _apply_prompt_management_to_responses_call(
         and not prompt_management_applied(kwargs)
         and litellm_logging_obj.should_run_prompt_management_hooks(prompt_id=prompt_id, non_default_params=kwargs)
     ):
+        extra_body: Final = local_vars.get("extra_body")
+        if isinstance(extra_body, dict):
+            kwargs["extra_body"] = extra_body
         with _prompt_management_sees_a_provisional_message_list(
             kwargs,
             bridged=will_bridge_to_chat_completions(
@@ -1497,10 +1548,16 @@ def _apply_prompt_management_to_responses_call(
                 non_default_params=kwargs,
                 prompt_id=prompt_id,
                 prompt_variables=prompt_variables,
+                tools=cast(list[dict] | None, local_vars.get("tools")),
                 prompt_label=str_param(kwargs, "prompt_label"),
                 prompt_version=kwargs.get("prompt_version", None),
                 request_kwargs=kwargs,
             )
+        processed_optional_params: Final = dict(merged_optional_params)
+        kwargs.update({key: value for key, value in processed_optional_params.items() if key != "extra_body"})
+        kwargs.pop("cache_control_injection_points", None)
+        kwargs.pop("cache_control_ttl_override", None)
+        kwargs.pop("extra_body", None)
         input = cast(
             str | ResponseInputParam,
             ResponsesAPIRequestUtils.merge_prompt_management_input(
@@ -1524,7 +1581,7 @@ def _apply_prompt_management_to_responses_call(
             )
         )
         local_vars["custom_llm_provider"] = resolved_provider
-        for key, value in merged_optional_params.items():
+        for key, value in processed_optional_params.items():
             local_vars[key] = value
         return (
             input,
@@ -1846,6 +1903,9 @@ def responses(
     Uses the synchronous HTTP handler to make requests.
     """
     local_vars: Final = locals()
+    if tools is not None and not isinstance(tools, list):
+        tools = list(tools)
+        local_vars["tools"] = tools
 
     try:
         litellm_logging_obj: Final = logging_obj_of(kwargs.get("litellm_logging_obj"))
@@ -1897,7 +1957,6 @@ def responses(
                 model, custom_llm_provider, _api_base_kwarg(request_kwargs), previous_response_id
             )
         )
-
         input, model, custom_llm_provider, deployment_model_info, chat_bridge_prompt_kwargs = (
             _apply_prompt_management_to_responses_call(
                 input=input,
@@ -1910,6 +1969,7 @@ def responses(
                 use_chat_completions_api=use_chat_completions_api,
             )
         )
+        extra_body = cast(dict[str, object] | None, local_vars.get("extra_body"))
         _record_model_for_the_responses_agentic_loop(litellm_logging_obj, model, request_kwargs)
 
         from litellm.litellm_core_utils.core_helpers import attribute_or_none

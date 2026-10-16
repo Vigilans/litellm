@@ -1,8 +1,9 @@
 """
-This hook is used to inject cache control directives into messages.
+This hook injects cache control directives and can normalize their TTL.
 
 Users can define
 - `cache_control_injection_points` in the completion params and litellm will inject the cache control directives into the messages at the specified injection points.
+- `cache_control_ttl_override` to rewrite every existing and injected Anthropic cache control to `5m` or `1h`.
 
 Supported for both `v1/chat/completions` (via the prompt-management hook) and
 `v1/messages` (via `apply_to_anthropic_messages_request`).
@@ -17,7 +18,7 @@ import re
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from functools import lru_cache
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, TypeVar, cast
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -95,6 +96,7 @@ _MODEL_INFO_ADAPTER: Final = TypeAdapter(Mapping[str, object])
 
 AllToolParamValues = ChatCompletionToolParam | AllAnthropicToolsValues
 CostMap: TypeAlias = Mapping[str, Mapping[str, object]]
+CacheControlTTL: TypeAlias = Literal["5m", "1h"]
 
 
 def routed_model_info(value: object) -> Mapping[str, object] | None:
@@ -837,6 +839,92 @@ def _last_index_accepting_cache_control(parts: Sequence[object]) -> int | None:
 
 class AnthropicCacheControlHook(CustomPromptManagement):
     @staticmethod
+    def _resolve_cache_control_ttl_override(value: object) -> CacheControlTTL | None:
+        if value is None:
+            return None
+        if value != "5m" and value != "1h":
+            raise ValueError("cache_control_ttl_override must be '5m' or '1h'")
+        return cast(CacheControlTTL, value)
+
+    @staticmethod
+    def _cache_control_with_ttl(control: object, ttl: CacheControlTTL) -> object:
+        control_mapping: Final = _validated_object_mapping(control)
+        if control_mapping is None or control_mapping.get("type") != "ephemeral":
+            return control
+        return {**control_mapping, "ttl": ttl}
+
+    @staticmethod
+    def _rewrite_nested_cache_control_ttl(value: object, ttl: CacheControlTTL) -> object:
+        if isinstance(value, list):
+            typed_list = cast(list[object], value)
+            return [AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(item, ttl) for item in typed_list]
+        if not isinstance(value, dict):
+            return value
+        typed_value = cast(dict[object, object], value)
+        rewritten: Final[dict[object, object]] = dict(typed_value)
+        for key in ("content", "function", "messages", "system", "tools"):
+            if key in rewritten:
+                rewritten[key] = AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(rewritten[key], ttl)
+        if "cache_control" in rewritten:
+            rewritten["cache_control"] = AnthropicCacheControlHook._cache_control_with_ttl(
+                rewritten["cache_control"], ttl
+            )
+        return rewritten
+
+    @staticmethod
+    def _apply_cache_control_ttl_override(
+        messages: list[dict[str, object]],
+        system: str | list[object] | None,
+        tools: list[dict[str, object]] | None,
+        kwargs: dict[str, object],
+        ttl: CacheControlTTL | None,
+    ) -> tuple[list[dict[str, object]], str | list[object] | None]:
+        if ttl is None:
+            return messages, system
+        rewritten_messages = cast(
+            list[dict[str, object]], AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(messages, ttl)
+        )
+        rewritten_system = cast(
+            str | list[object] | None, AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(system, ttl)
+        )
+        if tools is not None:
+            tools[:] = cast(
+                list[dict[str, object]], AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(tools, ttl)
+            )
+        if "cache_control" in kwargs:
+            kwargs["cache_control"] = AnthropicCacheControlHook._cache_control_with_ttl(kwargs["cache_control"], ttl)
+        extra_body: Final = kwargs.get("extra_body")
+        if isinstance(extra_body, dict):
+            rewritten_extra_body: Final = cast(
+                dict[object, object], AnthropicCacheControlHook._rewrite_nested_cache_control_ttl(extra_body, ttl)
+            )
+            extra_body.clear()
+            extra_body.update(rewritten_extra_body)
+        return rewritten_messages, rewritten_system
+
+    @staticmethod
+    def _injection_points_with_ttl_override(
+        points: Sequence[CacheControlInjectionPoint], ttl: CacheControlTTL | None
+    ) -> list[CacheControlInjectionPoint]:
+        if ttl is None:
+            return list(points)
+        return [
+            cast(
+                CacheControlInjectionPoint,
+                {
+                    **point,
+                    "control": cast(
+                        ChatCompletionCachedContent,
+                        AnthropicCacheControlHook._cache_control_with_ttl(
+                            point.get("control") or ChatCompletionCachedContent(type="ephemeral"), ttl
+                        ),
+                    ),
+                },
+            )
+            for point in points
+        ]
+
+    @staticmethod
     def _request_value(request_kwargs: object, key: str) -> object:
         request_mapping: Final = _validated_object_mapping(request_kwargs)
         if request_mapping is None:
@@ -890,11 +978,17 @@ class AnthropicCacheControlHook(CustomPromptManagement):
         """
         # Extract cache control injection points
         carry_unmatched: Final = bool(non_default_params.pop(CARRY_UNMATCHED_MESSAGE_POINTS, False))
+        ttl_override = AnthropicCacheControlHook._resolve_cache_control_ttl_override(
+            non_default_params.pop("cache_control_ttl_override", None)
+        )
         injection_points: Final = configured_injection_points(
             non_default_params.pop("cache_control_injection_points", None)
         )
         if not injection_points:
-            return model, messages, non_default_params
+            processed_messages, _ = AnthropicCacheControlHook._apply_cache_control_ttl_override(
+                cast(list[dict], messages), None, None, non_default_params, ttl_override
+            )
+            return model, cast(list[AllMessageValues], processed_messages), non_default_params
 
         message_dicts: Final = [_message_dict(message) for message in messages]
         message_points: Final = tuple(
@@ -986,9 +1080,14 @@ class AnthropicCacheControlHook(CustomPromptManagement):
             *carried_message_points,
         )
         if carried_points:
-            non_default_params["cache_control_injection_points"] = list(carried_points)
+            non_default_params["cache_control_injection_points"] = (
+                AnthropicCacheControlHook._injection_points_with_ttl_override(carried_points, ttl_override)
+            )
 
-        return model, processed_messages, non_default_params
+        processed_messages, _ = AnthropicCacheControlHook._apply_cache_control_ttl_override(
+            cast(list[dict], processed_messages), None, None, non_default_params, ttl_override
+        )
+        return model, cast(list[AllMessageValues], processed_messages), non_default_params
 
     @staticmethod
     def targets_openai_prompt_cache_breakpoint(
@@ -1879,11 +1978,15 @@ class AnthropicCacheControlHook(CustomPromptManagement):
         ``litellm.enable_anthropic_prompt_caching`` or the per-request
         ``enable_prompt_caching`` kwarg (stamped from key metadata) is on,
         synthesize default breakpoints for the native /v1/messages path; those
-        defaults alone stand down on client marks. Pops both keys from kwargs;
+        defaults alone stand down on client marks. Pops the enable, injection,
+        and TTL override keys from kwargs;
         if remaining (non-message) points exist they are written back so
         downstream transforms can handle them.
         """
         typed_messages = cast(list[AllMessageValues], messages)  # cast-ok: Anthropic-shaped dicts from v1/messages
+        ttl_override = AnthropicCacheControlHook._resolve_cache_control_ttl_override(
+            kwargs.pop("cache_control_ttl_override", None)
+        )
         enable_prompt_caching: Final = cast(  # cast-ok: kwargs is untyped; key stamped as bool by the proxy
             bool | None, kwargs.pop("enable_prompt_caching", None)
         )
@@ -1906,7 +2009,9 @@ class AnthropicCacheControlHook(CustomPromptManagement):
             else ()
         )
         if not injection_points:
-            return messages, system
+            return AnthropicCacheControlHook._apply_cache_control_ttl_override(
+                messages, system, tools, kwargs, ttl_override
+            )
 
         openai_dialect: Final = AnthropicCacheControlHook.targets_openai_prompt_cache_breakpoint(
             model,
@@ -1932,8 +2037,12 @@ class AnthropicCacheControlHook(CustomPromptManagement):
         if openai_dialect and breakpoints_added > 0 and kwargs.get("prompt_cache_options") is None:
             kwargs["prompt_cache_options"] = PromptCacheOptions(mode="implicit")
         if remaining:
-            kwargs["cache_control_injection_points"] = remaining
-        return messages, system
+            kwargs["cache_control_injection_points"] = AnthropicCacheControlHook._injection_points_with_ttl_override(
+                remaining, ttl_override
+            )
+        return AnthropicCacheControlHook._apply_cache_control_ttl_override(
+            messages, system, tools, kwargs, ttl_override
+        )
 
     @property
     def integration_name(self) -> str:
@@ -2019,9 +2128,13 @@ class AnthropicCacheControlHook(CustomPromptManagement):
 
     @staticmethod
     def should_use_anthropic_cache_control_hook(non_default_params: Mapping[str, object]) -> bool:
-        if non_default_params.get("cache_control_injection_points", None):
-            return True
-        return False
+        return bool(
+            non_default_params.get("cache_control_injection_points")
+            or (
+                "cache_control_ttl_override" in non_default_params
+                and non_default_params["cache_control_ttl_override"] is not None
+            )
+        )
 
     @staticmethod
     def get_custom_logger_for_anthropic_cache_control_hook(

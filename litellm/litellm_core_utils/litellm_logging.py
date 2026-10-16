@@ -842,6 +842,11 @@ def _prompt_management_hooks_run_without_prompt_id(
 
     eg. AnthropicCacheControlHook and BedrockKnowledgeBaseHook both don't require a `prompt_id` to be passed in, they are triggered by dynamic params
     """
+    if (
+        "cache_control_ttl_override" in non_default_params
+        and non_default_params["cache_control_ttl_override"] is not None
+    ):
+        return True
     if any(non_default_params.get(param) for param in DynamicPromptManagementParamLiteral.list_all_params()):
         return True
     return litellm.vector_store_registry is not None and bool(
@@ -2242,6 +2247,7 @@ class Logging(LiteLLMLoggingBaseClass):
         messages: list[AllMessageValues],
         non_default_params: dict[str, object],
         prompt_variables: dict[str, object] | None,
+        tools: list[dict] | None = None,
         prompt_id: str | None = None,
         prompt_spec: PromptSpec | None = None,
         prompt_management_logger: CustomLogger | None = None,
@@ -2253,6 +2259,10 @@ class Logging(LiteLLMLoggingBaseClass):
     ) -> tuple[str, list[AllMessageValues], dict[str, object]]:
         from litellm.integrations.anthropic_cache_control_hook import AnthropicCacheControlHook
 
+        caller_non_default_params: Final = non_default_params
+        ttl_override = AnthropicCacheControlHook._resolve_cache_control_ttl_override(
+            non_default_params.get("cache_control_ttl_override")
+        )
         custom_logger: Final = prompt_management_logger or self.get_custom_logger_for_prompt_management(
             model=model,
             non_default_params=non_default_params,
@@ -2262,8 +2272,8 @@ class Logging(LiteLLMLoggingBaseClass):
             template_applied=template_applied,
         )
 
+        breakpoints_before: Final = AnthropicCacheControlHook.count_request_cache_breakpoints(messages)
         if custom_logger:
-            breakpoints_before: Final = AnthropicCacheControlHook.count_request_cache_breakpoints(messages)
             (
                 model,
                 messages,
@@ -2279,14 +2289,36 @@ class Logging(LiteLLMLoggingBaseClass):
                 prompt_label=prompt_label,
                 prompt_version=prompt_version,
             )
-            if request_kwargs is not None:
-                AnthropicCacheControlHook.record_gateway_injection(
-                    request_kwargs,
-                    AnthropicCacheControlHook.count_request_cache_breakpoints(messages) - breakpoints_before,
-                    injected_for_every_deployment=injected_for_every_deployment,
-                )
+        if not isinstance(custom_logger, AnthropicCacheControlHook) and (
+            AnthropicCacheControlHook.should_use_anthropic_cache_control_hook(non_default_params)
+        ):
+            model, messages, non_default_params = AnthropicCacheControlHook().get_chat_completion_prompt(
+                model=model,
+                messages=messages,
+                non_default_params=non_default_params,
+                prompt_id=prompt_id,
+                prompt_variables=prompt_variables,
+                dynamic_callback_params=self.standard_callback_dynamic_params,
+                prompt_spec=prompt_spec,
+                prompt_label=prompt_label,
+                prompt_version=prompt_version,
+            )
+        if request_kwargs is not None:
+            AnthropicCacheControlHook.record_gateway_injection(
+                request_kwargs,
+                AnthropicCacheControlHook.count_request_cache_breakpoints(messages) - breakpoints_before,
+                injected_for_every_deployment=injected_for_every_deployment,
+            )
+        non_default_params.pop("cache_control_ttl_override", None)
+        messages, _ = AnthropicCacheControlHook._apply_cache_control_ttl_override(
+            cast(list[dict[str, object]], messages), None, tools, non_default_params, ttl_override
+        )
+        if non_default_params is not caller_non_default_params:
+            caller_non_default_params.clear()
+            caller_non_default_params.update(non_default_params)
+            non_default_params = caller_non_default_params
         self.messages = messages
-        return model, messages, non_default_params
+        return model, cast(list[AllMessageValues], messages), non_default_params
 
     async def async_get_chat_completion_prompt(
         self,
@@ -2305,6 +2337,10 @@ class Logging(LiteLLMLoggingBaseClass):
     ) -> tuple[str, list[AllMessageValues], dict[str, object]]:
         from litellm.integrations.anthropic_cache_control_hook import AnthropicCacheControlHook
 
+        caller_non_default_params: Final = non_default_params
+        ttl_override = AnthropicCacheControlHook._resolve_cache_control_ttl_override(
+            non_default_params.get("cache_control_ttl_override")
+        )
         custom_logger: Final = prompt_management_logger or self.get_custom_logger_for_prompt_management(
             model=model,
             tools=tools,
@@ -2314,8 +2350,8 @@ class Logging(LiteLLMLoggingBaseClass):
             dynamic_callback_params=self.standard_callback_dynamic_params,
         )
 
+        breakpoints_before: Final = AnthropicCacheControlHook.count_request_cache_breakpoints(messages)
         if custom_logger:
-            breakpoints_before: Final = AnthropicCacheControlHook.count_request_cache_breakpoints(messages)
             (
                 model,
                 messages,
@@ -2333,14 +2369,38 @@ class Logging(LiteLLMLoggingBaseClass):
                 prompt_label=prompt_label,
                 prompt_version=prompt_version,
             )
-            if request_kwargs is not None:
-                AnthropicCacheControlHook.record_gateway_injection(
-                    request_kwargs,
-                    AnthropicCacheControlHook.count_request_cache_breakpoints(messages) - breakpoints_before,
-                    injected_for_every_deployment=injected_for_every_deployment,
-                )
+        if not isinstance(custom_logger, AnthropicCacheControlHook) and (
+            AnthropicCacheControlHook.should_use_anthropic_cache_control_hook(non_default_params)
+        ):
+            model, messages, non_default_params = await AnthropicCacheControlHook().async_get_chat_completion_prompt(
+                model=model,
+                messages=messages,
+                non_default_params=non_default_params,
+                prompt_id=prompt_id,
+                prompt_variables=prompt_variables,
+                dynamic_callback_params=self.standard_callback_dynamic_params,
+                litellm_logging_obj=self,
+                prompt_spec=prompt_spec,
+                tools=tools,
+                prompt_label=prompt_label,
+                prompt_version=prompt_version,
+            )
+        if request_kwargs is not None:
+            AnthropicCacheControlHook.record_gateway_injection(
+                request_kwargs,
+                AnthropicCacheControlHook.count_request_cache_breakpoints(messages) - breakpoints_before,
+                injected_for_every_deployment=injected_for_every_deployment,
+            )
+        non_default_params.pop("cache_control_ttl_override", None)
+        messages, _ = AnthropicCacheControlHook._apply_cache_control_ttl_override(
+            cast(list[dict[str, object]], messages), None, tools, non_default_params, ttl_override
+        )
+        if non_default_params is not caller_non_default_params:
+            caller_non_default_params.clear()
+            caller_non_default_params.update(non_default_params)
+            non_default_params = caller_non_default_params
         self.messages = messages
-        return model, messages, non_default_params
+        return model, cast(list[AllMessageValues], messages), non_default_params
 
     def _auto_detect_prompt_management_logger(
         self,
