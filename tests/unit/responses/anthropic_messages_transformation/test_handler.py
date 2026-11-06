@@ -324,6 +324,24 @@ class TestEndToEndThroughAresponses:
         return mock.call_args.kwargs, response
 
     @pytest.mark.asyncio
+    async def test_provider_affinity_header_reaches_the_messages_endpoint(self):
+        with patch(
+            HANDLER_PATH, new=AsyncMock(return_value=ANTHROPIC_RESPONSE)
+        ) as mock:
+            await litellm.aresponses(
+                model="minimax/claude-opus-5-5",
+                input="Hello",
+                api_key="sk-fake",
+                litellm_session_id="session-messages",
+                provider_affinity_header="X-Conversation-Id",
+                extra_headers={"X-Customer-Header": "customer-value"},
+            )
+
+        forwarded_headers = mock.call_args.kwargs["extra_headers"]
+        assert forwarded_headers["X-Conversation-Id"] == "session-messages"
+        assert forwarded_headers["X-Customer-Header"] == "customer-value"
+
+    @pytest.mark.asyncio
     async def test_request_reaches_the_messages_endpoint_with_tools(self, dispatched):
         sent, _ = dispatched
         assert [t["name"] for t in sent["tools"]] == [
