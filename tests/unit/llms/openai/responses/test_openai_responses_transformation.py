@@ -728,8 +728,9 @@ class TestOpenAIResponsesAPIConfig:
             ("custom_tool_call", "custom_tool_call_output", {"input": "echo ready"}),
         ],
     )
+    @pytest.mark.parametrize("item_id", ["msg_claude_2", "srvtoolu_claude"])
     def test_copilot_drops_claude_tool_item_ids(
-        self, call_type: str, output_type: str, payload: dict[str, str]
+        self, call_type: str, output_type: str, payload: dict[str, str], item_id: str
     ) -> None:
         """Claude bridge item IDs fail GPT validation; call IDs still pair calls with outputs."""
         claude_call: Final = {"type": call_type, "name": "exec", "call_id": "toolu_claude", **payload}
@@ -738,7 +739,7 @@ class TestOpenAIResponsesAPIConfig:
         native_output: Final = {"type": output_type, "call_id": "call_native", "output": "ready"}
         user_message: Final = {"type": "message", "id": "msg_user", "role": "user", "content": "continue"}
         replayed_input: Final = [
-            {**claude_call, "id": "msg_claude_2"},
+            {**claude_call, "id": item_id},
             claude_output,
             native_call,
             native_output,
@@ -755,6 +756,32 @@ class TestOpenAIResponsesAPIConfig:
         )
 
         assert result["input"] == [claude_call, claude_output, native_call, native_output, user_message]
+        assert replayed_input == original_input
+
+    def test_copilot_drops_claude_web_search_item_id(self) -> None:
+        """Claude server-tool ids fail Copilot's web-search replay validation."""
+        claude_search: Final = {
+            "type": "web_search_call",
+            "id": "srvtoolu_claude",
+            "status": "completed",
+            "action": {"type": "search", "query": "weather"},
+        }
+        native_search: Final = {**claude_search, "id": "opaque-copilot-item"}
+        replayed_input: Final = [claude_search, native_search]
+        original_input: Final = deepcopy(replayed_input)
+
+        result: Final = GithubCopilotResponsesAPIConfig().transform_responses_api_request(
+            model="gpt-5.6-luna",
+            input=replayed_input,
+            response_api_optional_request_params={},
+            litellm_params={},
+            headers={},
+        )
+
+        assert result["input"] == [
+            {key: value for key, value in claude_search.items() if key != "id"},
+            native_search,
+        ]
         assert replayed_input == original_input
 
     def test_claude_reasoning_keeps_its_signature_for_other_providers(self) -> None:
@@ -910,6 +937,27 @@ class TestOpenAIResponsesAPIConfig:
 
         assert "id" not in data["input"][0]
         assert data["input"][0]["call_id"] == "toolu_01Foreign"
+
+    def test_copilot_compact_drops_claude_web_search_item_id(self) -> None:
+        replayed_input: Final = [
+            {
+                "type": "web_search_call",
+                "id": "srvtoolu_claude",
+                "status": "completed",
+                "action": {"type": "search", "query": "weather"},
+            }
+        ]
+
+        _url, data = GithubCopilotResponsesAPIConfig().transform_compact_response_api_request(
+            model="gpt-5.6-luna",
+            input=replayed_input,
+            response_api_optional_request_params={},
+            api_base="https://api.githubcopilot.com/responses",
+            litellm_params=GenericLiteLLMParams(),
+            headers={},
+        )
+
+        assert "id" not in data["input"][0]
 
     def test_transform_streaming_response(self):
         """Test streaming response transformation"""

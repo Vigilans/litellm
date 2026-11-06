@@ -1044,7 +1044,9 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         genuine_prefix: Final = TOOL_CALL_ITEM_ID_PREFIX_BY_TYPE.get(item_type) if isinstance(item_type, str) else None
         if genuine_prefix is None or not isinstance(item_id, str) or item_id.startswith(genuine_prefix):
             return item
-        if self.custom_llm_provider == LlmProviders.GITHUB_COPILOT and not item_id.startswith("msg_"):
+        if self.custom_llm_provider == LlmProviders.GITHUB_COPILOT and not item_id.startswith(
+            ("msg_", "srvtoolu_")
+        ):
             return item
         return {key: value for key, value in fields.items() if key != "id"}
 
