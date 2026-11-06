@@ -406,6 +406,76 @@ def test_tool_text_blocks_flatten_without_losing_cache_control() -> None:
     assert messages == original
 
 
+IMAGE_PART = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+
+
+@pytest.mark.parametrize("disable_system_to_assistant", [False, True])
+def test_transform_messages_sends_text_only_content_lists_as_strings(monkeypatch, disable_system_to_assistant):
+    monkeypatch.setattr(litellm, "disable_copilot_system_to_assistant", disable_system_to_assistant)
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": "System rules."}]},
+        {"role": "developer", "content": [{"type": "text", "text": "Developer rules."}]},
+        {"role": "user", "content": [{"type": "text", "text": "Look at this."}, IMAGE_PART]},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "The code word is "}, {"type": "text", "text": "COBALT-882."}],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_code", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": [{"type": "text", "text": "FERN-301"}]},
+    ]
+    original = json.loads(json.dumps(messages))
+
+    out = GithubCopilotConfig()._transform_messages(messages, model="gemini-3.8-flash")
+
+    assert out == [
+        {"role": "system" if disable_system_to_assistant else "assistant", "content": "System rules."},
+        {"role": "developer", "content": "Developer rules."},
+        {"role": "user", "content": [{"type": "text", "text": "Look at this."}, IMAGE_PART]},
+        {"role": "assistant", "content": "The code word is COBALT-882."},
+        original[4],
+        {"role": "tool", "tool_call_id": "call_1", "content": "FERN-301"},
+    ]
+    assert messages == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_assistant_text_content_list_final_http_body(respx_mock, monkeypatch, is_async):
+    monkeypatch.setattr(Authenticator, "get_api_key", lambda self: "gh.test-key")
+    monkeypatch.setattr(Authenticator, "get_api_base", lambda self: None)
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    api_base = "https://copilot.test"
+    respx_mock.post(f"{api_base}/chat/completions").respond(
+        200,
+        json={
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gemini-3.8-flash",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    )
+    kwargs = {
+        "model": "github_copilot/gemini-3.8-flash",
+        "messages": [
+            {"role": "user", "content": "Tell me the code word."},
+            {"role": "assistant", "content": [{"type": "text", "text": "The code word is COBALT-882."}]},
+            {"role": "user", "content": "Repeat it."},
+        ],
+        "api_base": api_base,
+    }
+    if is_async:
+        await acompletion(**kwargs)
+    else:
+        completion(**kwargs)
+
+    body = json.loads(respx_mock.calls[0].request.content)
+    assert body["messages"][1] == {"role": "assistant", "content": "The code word is COBALT-882."}
 def test_x_initiator_header_user_request():
     """Test that user-only messages result in X-Initiator: user header"""
     config = GithubCopilotConfig()

@@ -12,7 +12,11 @@ from litellm._logging import WarningLogger, verbose_logger
 
 from litellm.exceptions import AuthenticationError
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, merge_headers
-from litellm.litellm_core_utils.prompt_templates.common_utils import handle_messages_with_text_only_content_lists_as_str
+from litellm.litellm_core_utils.prompt_templates.common_utils import (
+    _audio_or_image_in_message_content,
+    convert_content_list_to_str,
+    handle_messages_with_text_only_content_lists_as_str,
+)
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     drop_non_python_regex_patterns,
     schema_has_node_matching,
@@ -90,12 +94,29 @@ def _tool_message_for_copilot(message: AllMessageValues) -> AllMessageValues:
     )
 
 
+def _text_only_message_for_copilot(message: AllMessageValues) -> AllMessageValues:
+    if _audio_or_image_in_message_content(message):
+        return message
+    if not isinstance(message.get("content"), list):
+        return message
+    texts: Final = convert_content_list_to_str(message=message)
+    if not texts:
+        return message
+    cache_control: Final = _block_cache_control(message)
+    return cast(  # cast-ok: keeps the message fields with text-only content flattened to a string
+        AllMessageValues,
+        {**message, "content": texts, **({"cache_control": cache_control} if cache_control is not None else {})},
+    )
+
+
 def _message_for_copilot(message: AllMessageValues, system_role: str) -> AllMessageValues:
     match message.get("role"):
         case "system":
             return _system_message_for_copilot(message, system_role)
         case "tool":
             return _tool_message_for_copilot(message)
+        case "assistant" | "developer":
+            return _text_only_message_for_copilot(message)
         case _:
             return message
 
