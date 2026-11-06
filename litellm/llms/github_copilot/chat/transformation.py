@@ -16,6 +16,7 @@ from litellm.litellm_core_utils.prompt_templates.common_utils import (
     _audio_or_image_in_message_content,
     convert_content_list_to_str,
     handle_messages_with_text_only_content_lists_as_str,
+    hoist_images_from_tool_messages,
 )
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     drop_non_python_regex_patterns,
@@ -184,7 +185,7 @@ class GithubCopilotConfig(OpenAIConfig):
         import litellm
 
         role: Final = "system" if litellm.disable_copilot_system_to_assistant else "assistant"
-        return [_message_for_copilot(message, role) for message in messages]
+        return [_message_for_copilot(message, role) for message in hoist_images_from_tool_messages(messages)]
 
     def _transform_chat_request_params(
         self, optional_params: Mapping[str, object], litellm_params: Mapping[str, object]
