@@ -7,16 +7,20 @@ FakeAnthropicMessagesStreamIterator when the original request was streaming
 but converted to non-streaming for WebSearch interception.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from litellm.integrations.custom_logger import CustomLogger
-from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
 from litellm.llms.anthropic.messages.native.fake_stream_iterator import (
     FakeAnthropicMessagesStreamIterator,
 )
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
+from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
 from litellm.types.integrations.custom_logger import AgenticLoopPlan
+from litellm.types.llms.openai import ResponseFunctionToolCall, ResponsesAPIResponse
+from litellm.types.router import GenericLiteLLMParams
 
 
 def _anthropic_response() -> dict:
@@ -118,6 +122,63 @@ class TestMaybeWrapInFakeStream:
         )
 
         assert isinstance(result, dict)
+
+
+@pytest.mark.asyncio
+async def test_async_responses_handler_wraps_request_param_flag(monkeypatch):
+    """Responses converted-stream state lives in request params, not litellm params."""
+    from litellm import litellm as litellm_module
+
+    monkeypatch.setattr(litellm_module, "callbacks", [])
+
+    provider_config = MagicMock()
+    provider_config.validate_environment.return_value = {}
+    provider_config.get_complete_url.return_value = "https://example.test/v1/responses"
+    provider_config.async_transform_responses_api_request = AsyncMock(return_value={"input": "hi"})
+    provider_config.sign_request.return_value = ({}, None)
+    provider_config.transform_response_api_response.return_value = ResponsesAPIResponse(
+        id="resp_123",
+        created_at=0,
+        status="completed",
+        model="gemini-4-carbon",
+        output=[
+            ResponseFunctionToolCall(
+                id="fc_123",
+                type="function_call",
+                status="completed",
+                call_id="call_123",
+                name="exec",
+                arguments='{"cmd":"pwd"}',
+            )
+        ],
+    )
+
+    client = MagicMock(spec=AsyncHTTPHandler)
+    client.post = AsyncMock(return_value=MagicMock())
+    logging_obj = MagicMock()
+    logging_obj.model_call_details = {}
+    logging_obj.dynamic_success_callbacks = []
+
+    result = await BaseLLMHTTPHandler().async_response_api_handler(
+        model="gemini-4-carbon",
+        input="hi",
+        responses_api_provider_config=provider_config,
+        response_api_optional_request_params={
+            "stream": False,
+            "_websearch_interception_converted_stream": True,
+        },
+        custom_llm_provider="github_copilot",
+        litellm_params=GenericLiteLLMParams(),
+        logging_obj=logging_obj,
+        client=client,
+    )
+
+    assert isinstance(result, BaseResponsesAPIStreamingIterator)
+    event_types = [event.type async for event in result]
+    assert event_types[0] == "response.created"
+    assert "response.function_call_arguments.delta" in event_types
+    assert "response.function_call_arguments.done" in event_types
+    assert event_types[-1] == "response.completed"
 
 
 class _LegacyAgenticCallback(CustomLogger):

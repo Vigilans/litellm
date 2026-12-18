@@ -1,5 +1,5 @@
 from typing import Final, Optional
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -64,6 +64,48 @@ def test_should_collect_response_from_stream():
 
     assert collected.id == "resp-1"
     assert collected._hidden_params.get("headers") == {"x-test": "1"}
+
+
+@pytest.mark.asyncio
+async def test_async_bridge_wraps_websearch_converted_stream(monkeypatch):
+    """A converted Responses stream must leave the chat bridge as a stream."""
+    import litellm
+    from litellm.responses.litellm_completion_transformation.handler import (
+        LiteLLMCompletionTransformationHandler,
+    )
+    from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+
+    completion_response = ModelResponse(
+        id="chatcmpl-smoke",
+        model="github_copilot/gemini-4-carbon",
+        choices=[
+            Choices(
+                index=0,
+                finish_reason="stop",
+                message=Message(role="assistant", content="SMOKE_OK"),
+            )
+        ],
+    )
+    monkeypatch.setattr(litellm, "acompletion", AsyncMock(return_value=completion_response))
+
+    result = await LiteLLMCompletionTransformationHandler().async_response_api_handler(
+        litellm_completion_request={
+            "model": "github_copilot/gemini-4-carbon",
+            "stream": False,
+        },
+        request_input="hi",
+        responses_api_request={"stream": False},
+        request_kwargs={
+            "_websearch_interception_converted_stream": True,
+            "litellm_logging_obj": MagicMock(),
+        },
+    )
+
+    assert isinstance(result, BaseResponsesAPIStreamingIterator)
+    event_types = [event.type async for event in result]
+    assert event_types[0] == "response.created"
+    assert "response.output_text.delta" in event_types
+    assert event_types[-1] == "response.completed"
 
 
 def create_mock_completion_response(
