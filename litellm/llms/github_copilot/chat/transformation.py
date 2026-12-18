@@ -1,7 +1,7 @@
 import copy
 import json
 import os
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, cast  # noqa: TID251  # spread dict loses the role literal without a cast
 
@@ -10,11 +10,12 @@ from pydantic import TypeAdapter
 
 from litellm._logging import WarningLogger, verbose_logger
 
-from litellm.exceptions import AuthenticationError
+from litellm.exceptions import AuthenticationError, InternalServerError
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, merge_headers
 from litellm.litellm_core_utils.prompt_templates.common_utils import (
     _audio_or_image_in_message_content,
     convert_content_list_to_str,
+    drop_tool_reference_parts_from_tool_messages,
     handle_messages_with_text_only_content_lists_as_str,
     hoist_images_from_tool_messages,
 )
@@ -25,10 +26,10 @@ from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
 )
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 from litellm.llms.openai.common_utils import decoded_json_object
-from litellm.llms.openai.openai import OpenAIConfig
+from litellm.llms.openai.openai import OpenAIChatCompletionResponseIterator, OpenAIConfig
 from litellm.types.llms.openai import AllMessageValues, ChatCompletionToolCallChunk
 from litellm.types.router import GenericLiteLLMParams
-from litellm.types.utils import ModelResponse
+from litellm.types.utils import ModelResponse, ModelResponseStream
 
 from ..authenticator import get_authenticator, get_profile_name
 from ..common_utils import (
@@ -122,6 +123,70 @@ def _message_for_copilot(message: AllMessageValues, system_role: str) -> AllMess
             return message
 
 
+def _move_post_user_instruction_runs_before_user(
+    messages: list[AllMessageValues],
+) -> list[AllMessageValues]:
+    """Place instruction runs that follow a user run before that user run.
+
+    Gemini requests must end with the user turn. Codex appends a developer time
+    context after the user turn on resume and a developer tool-state update
+    after tool results. LiteLLM translates developer to system before this
+    provider transformation. Moving instruction runs before their user turn
+    keeps tool calls adjacent to tool results and keeps the transformed prefix
+    stable when the next turn replays the same sequence.
+    """
+    ordered_messages: list[AllMessageValues] = []
+    index = 0
+    while index < len(messages):
+        if messages[index].get("role") != "user":
+            ordered_messages.append(messages[index])
+            index += 1
+            continue
+
+        user_start = index
+        while index < len(messages) and messages[index].get("role") == "user":
+            index += 1
+        user_end = index
+
+        segment_end = index
+        while segment_end < len(messages) and messages[segment_end].get("role") != "user":
+            segment_end += 1
+
+        instruction_messages: list[AllMessageValues] = []
+        other_messages: list[AllMessageValues] = []
+        for message in messages[index:segment_end]:
+            if message.get("role") in {"developer", "system"}:
+                instruction_messages.append(message)
+            else:
+                other_messages.append(message)
+
+        ordered_messages.extend(instruction_messages)
+        ordered_messages.extend(messages[user_start:user_end])
+        ordered_messages.extend(other_messages)
+        index = segment_end
+
+    return ordered_messages
+
+
+def _raise_for_error_finish_reason(response: Mapping[str, object]) -> None:
+    choices = response.get("choices")
+    if isinstance(choices, list) and any(
+        isinstance(choice, Mapping) and choice.get("finish_reason") == "error" for choice in choices
+    ):
+        model_name = response.get("model")
+        raise InternalServerError(
+            message="GitHub Copilot returned finish_reason=error",
+            llm_provider="github_copilot",
+            model=model_name if isinstance(model_name, str) else None,
+        )
+
+
+class GithubCopilotChatResponseIterator(OpenAIChatCompletionResponseIterator):
+    def chunk_parser(self, chunk: dict) -> ModelResponseStream:
+        _raise_for_error_finish_reason(chunk)
+        return super().chunk_parser(chunk)
+
+
 class GithubCopilotConfig(OpenAIConfig):
     def __init__(
         self,
@@ -184,8 +249,15 @@ class GithubCopilotConfig(OpenAIConfig):
     ) -> list[AllMessageValues]:
         import litellm
 
+        supported_messages: Final = drop_tool_reference_parts_from_tool_messages(messages)
+        hoisted_messages: Final = hoist_images_from_tool_messages(supported_messages)
+        ordered_messages: Final = (
+            _move_post_user_instruction_runs_before_user(hoisted_messages)
+            if "gemini" in model.lower()
+            else hoisted_messages
+        )
         role: Final = "system" if litellm.disable_copilot_system_to_assistant else "assistant"
-        return [_message_for_copilot(message, role) for message in hoist_images_from_tool_messages(messages)]
+        return [_message_for_copilot(message, role) for message in ordered_messages]
 
     def _transform_chat_request_params(
         self, optional_params: Mapping[str, object], litellm_params: Mapping[str, object]
@@ -611,6 +683,7 @@ class GithubCopilotConfig(OpenAIConfig):
         Repair the OpenAI-SDK-parsed response on the handler path that bypasses
         transform_response. See: https://github.com/BerriAI/litellm/issues/30927
         """
+        _raise_for_error_finish_reason(parsed_response)
         usage: Final = as_str_mapping(parsed_response.get("usage"))
         normalized_usage: Final = (
             chat_usage_with_copilot_cache(usage, parsed_response.get("copilot_usage")) if usage is not None else usage
@@ -619,6 +692,14 @@ class GithubCopilotConfig(OpenAIConfig):
             {**parsed_response, "usage": normalized_usage} if normalized_usage is not usage else parsed_response
         )
         return self._synthesize_choices_for_anthropic_native(with_cache)
+
+    def get_model_response_iterator(
+        self,
+        streaming_response: Iterator[str] | AsyncIterator[str] | ModelResponse,
+        sync_stream: bool,
+        json_mode: bool | None = False,
+    ) -> GithubCopilotChatResponseIterator:
+        return GithubCopilotChatResponseIterator(streaming_response, sync_stream, json_mode)
 
     def transform_response(
         self,
