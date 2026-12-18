@@ -45,13 +45,17 @@ from litellm.responses.litellm_completion_transformation.transformation import (
     previous_response_refusal,
     with_compaction_items_as_params,
 )
-from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+from litellm.responses.streaming_iterator import (
+    BaseResponsesAPIStreamingIterator,
+    ResponsesAPIFakeStreamIterator,
+)
+from litellm.types.integrations.custom_logger import converted_stream_requested
 from litellm.types.llms.openai import (
     ResponseInputParam,
     ResponsesAPIOptionalRequestParams,
     ResponsesAPIResponse,
 )
-from litellm.types.utils import ModelResponse
+from litellm.types.utils import CallTypes, ModelResponse
 
 _REQUEST_KWARGS_ADAPTER: Final = TypeAdapter(dict[str, object])
 _NO_REQUEST_KWARGS: Final[Mapping[str, object]] = MappingProxyType({})
@@ -150,17 +154,33 @@ def _bridged_reply(
     litellm_metadata: object,
     tool_call_provider_fields: bool,
     summarizes_into_compaction: bool,
+    request_kwargs: Mapping[str, object] = _NO_REQUEST_KWARGS,
+    call_type: str = CallTypes.responses.value,
 ) -> ResponsesAPIResponse | BaseResponsesAPIStreamingIterator:
     if isinstance(completion_response, ModelResponse):
-        return LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
-            chat_completion_response=(
-                as_compaction_reply(completion_response, llm_provider=custom_llm_provider)
-                if summarizes_into_compaction
-                else completion_response
-            ),
-            request_input=request_input,
-            responses_api_request=responses_api_request,
+        responses_api_response: Final = (
+            LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+                chat_completion_response=(
+                    as_compaction_reply(completion_response, llm_provider=custom_llm_provider)
+                    if summarizes_into_compaction
+                    else completion_response
+                ),
+                request_input=request_input,
+                responses_api_request=responses_api_request,
+            )
         )
+        if converted_stream_requested(request_kwargs):
+            logging_obj: Final = request_kwargs.get("litellm_logging_obj")
+            if logging_obj is not None:
+                return ResponsesAPIFakeStreamIterator(
+                    response=responses_api_response,
+                    logging_obj=logging_obj,  # type: ignore[arg-type]
+                    litellm_metadata=str_keyed_mapping(litellm_metadata),
+                    custom_llm_provider=custom_llm_provider,
+                    request_data=dict(responses_api_request),
+                    call_type=call_type,
+                )
+        return responses_api_response
     if isinstance(completion_response, litellm.CustomStreamWrapper):
         return LiteLLMCompletionStreamingIterator(
             model=model,
@@ -325,6 +345,8 @@ class LiteLLMCompletionTransformationHandler:
             litellm_metadata=request_kwargs.get("litellm_metadata"),
             tool_call_provider_fields=not embeds_thought_signature_in_tool_call_id(request_kwargs),
             summarizes_into_compaction=summarizes,
+            request_kwargs=request_kwargs,
+            call_type=CallTypes.responses.value,
         )
 
     async def _async_response_api_handler_after_earlier_searches(
@@ -431,4 +453,6 @@ class LiteLLMCompletionTransformationHandler:
             litellm_metadata=request_kwargs.get("litellm_metadata"),
             tool_call_provider_fields=not embeds_thought_signature_in_tool_call_id(request_kwargs),
             summarizes_into_compaction=summarizes_into_compaction,
+            request_kwargs=request_kwargs,
+            call_type=CallTypes.aresponses.value,
         )

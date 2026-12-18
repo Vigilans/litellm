@@ -2021,6 +2021,37 @@ class CachedResponsesAPIStreamingIterator(BaseResponsesAPIStreamingIterator):
         return evt
 
 
+class ResponsesAPIFakeStreamIterator(CachedResponsesAPIStreamingIterator):
+    """Replay a completed Responses result without logging it a second time."""
+
+    def __init__(
+        self,
+        response: ResponsesAPIResponse,
+        logging_obj: LiteLLMLoggingObj,
+        litellm_metadata: dict[str, object] | None = None,
+        custom_llm_provider: str | None = None,
+        request_data: dict[str, object] | None = None,
+        call_type: str | None = None,
+    ):
+        super().__init__(
+            response=response,
+            logging_obj=logging_obj,
+            request_data=request_data,
+            call_type=call_type,
+        )
+        self.litellm_metadata = litellm_metadata
+        self.custom_llm_provider = custom_llm_provider
+        response_hidden_params: Final[object] = getattr(response, "_hidden_params", {})
+        if isinstance(response_hidden_params, dict):
+            self._hidden_params.update(response_hidden_params)
+        if custom_llm_provider is not None:
+            self._hidden_params["custom_llm_provider"] = custom_llm_provider
+        self._completed_response_cache_hit = None
+
+    def _log_completed_response(self, *, is_async: bool) -> None:
+        self._completed_response_logged = True
+
+
 @runtime_checkable
 class _HasModelDump(Protocol):
     def model_dump(self, *, exclude_none: bool = ...) -> dict[str, object]: ...

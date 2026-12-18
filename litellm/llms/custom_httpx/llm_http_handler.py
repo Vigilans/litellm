@@ -3911,7 +3911,10 @@ class BaseLLMHTTPHandler:
                 api_surface="responses",
             )
             result: Final = final_response if final_response is not None else initial_response
-            if converted_stream_requested(agentic_kwargs) and not agentic_kwargs.get("_agentic_loop_depth"):
+            if (
+                converted_stream_requested(agentic_kwargs)
+                or converted_stream_requested(response_api_optional_request_params)
+            ) and not agentic_kwargs.get("_agentic_loop_depth"):
                 return replay_as_stream(response=self._completed_result_as_raw_response(result))
             return result
 
@@ -4173,7 +4176,10 @@ class BaseLLMHTTPHandler:
         result: Final = final_response if final_response is not None else initial_response
         if (
             not chat_completion_loop_follows
-            and converted_stream_requested(agentic_kwargs)
+            and (
+                converted_stream_requested(agentic_kwargs)
+                or converted_stream_requested(response_api_optional_request_params)
+            )
             and not agentic_kwargs.get("_agentic_loop_depth")
         ):
             return replay_billed_for_every_round(
