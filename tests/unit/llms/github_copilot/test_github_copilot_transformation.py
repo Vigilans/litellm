@@ -449,6 +449,131 @@ def test_transform_messages_sends_text_only_content_lists_as_strings(monkeypatch
     assert messages == original
 
 
+@pytest.mark.parametrize("path", ["sdk", "http", "stream"])
+def test_copilot_error_finish_reason_raises_before_normalization(path):
+    config = GithubCopilotConfig()
+    choice = {
+        "index": 0,
+        "finish_reason": "error",
+        "delta" if path == "stream" else "message": {"role": "assistant", "content": None},
+    }
+    body = {"model": "gemini-4-hydrogen", "choices": [choice]}
+    with pytest.raises(litellm.InternalServerError, match="finish_reason=error"):
+        if path == "sdk":
+            config.transform_parsed_response_dict(body)
+        elif path == "http":
+            config.transform_response(
+                body["model"], httpx.Response(200, json=body), ModelResponse(), MagicMock(), {}, [], {}, {}, None
+            )
+        else:
+            config.get_model_response_iterator(iter([]), sync_stream=True).chunk_parser(body)
+
+
+@pytest.mark.parametrize("instruction_role", ["developer", "system"])
+def test_transform_messages_moves_gemini_instruction_run_before_user_for_stable_prefix(
+    monkeypatch, instruction_role
+):
+    monkeypatch.setattr(litellm, "disable_copilot_system_to_assistant", False)
+    turn = [
+        {"role": "system", "content": "System rules."},
+        {"role": "user", "content": "Continue the review."},
+        {"role": instruction_role, "content": "Use Asia/Shanghai for user-facing times."},
+    ]
+    next_turn = [
+        *turn,
+        {"role": "user", "content": "Finish the report."},
+    ]
+
+    transformed_turn = GithubCopilotConfig()._transform_messages(turn, model="gemini-4-carbon")
+    transformed_next_turn = GithubCopilotConfig()._transform_messages(next_turn, model="gemini-4-carbon")
+
+    expected_instruction_role = "assistant" if instruction_role == "system" else "developer"
+    assert [message["role"] for message in transformed_turn] == [
+        "assistant",
+        expected_instruction_role,
+        "user",
+    ]
+    assert transformed_next_turn[: len(transformed_turn)] == transformed_turn
+    assert transformed_next_turn[-1]["role"] == "user"
+
+    non_gemini = GithubCopilotConfig()._transform_messages(turn, model="gpt-5.6-luna")
+    assert [message["role"] for message in non_gemini] == ["assistant", "user", expected_instruction_role]
+
+
+@pytest.mark.parametrize("instruction_role", ["developer", "system"])
+def test_transform_messages_moves_gemini_post_tool_instruction_before_user(
+    monkeypatch, instruction_role
+):
+    monkeypatch.setattr(litellm, "disable_copilot_system_to_assistant", False)
+    tool_call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "exec", "arguments": "{}"},
+    }
+    turn = [
+        {"role": "system", "content": "System rules."},
+        {"role": "user", "content": "Inspect the benchmark."},
+        {"role": "assistant", "content": "Run the benchmark.", "tool_calls": [tool_call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "benchmark result"},
+        {"role": instruction_role, "content": "Removed deferred tool namespaces."},
+    ]
+    next_turn = [
+        *turn,
+        {"role": "assistant", "content": "Benchmark completed."},
+        {"role": "user", "content": "Continue."},
+    ]
+
+    transformed_turn = GithubCopilotConfig()._transform_messages(turn, model="gemini-4-carbon")
+    transformed_next_turn = GithubCopilotConfig()._transform_messages(next_turn, model="gemini-4-carbon")
+
+    expected_instruction_role = "assistant" if instruction_role == "system" else "developer"
+    expected_roles = [
+        "assistant",
+        expected_instruction_role,
+        "user",
+        "assistant",
+        "tool",
+    ]
+    assert [message["role"] for message in transformed_turn] == expected_roles
+    assert transformed_next_turn[: len(transformed_turn)] == transformed_turn
+    assert transformed_next_turn[-1]["role"] == "user"
+
+    non_gemini = GithubCopilotConfig()._transform_messages(turn, model="gpt-5.6-luna")
+    assert [message["role"] for message in non_gemini] == [
+        "assistant",
+        "user",
+        "assistant",
+        "tool",
+        expected_instruction_role,
+    ]
+
+
+def test_transform_messages_drops_reference_only_tool_result():
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "ToolSearch", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": [
+                {"type": "tool_reference", "tool_name": "Monitor"},
+                {"type": "tool_reference", "tool_name": "SendMessage"},
+            ],
+        },
+    ]
+    original = json.loads(json.dumps(messages))
+
+    out = GithubCopilotConfig()._transform_messages(messages, model="gemini-4-argon")
+
+    assert out[1] == {"role": "tool", "tool_call_id": "call_1", "content": ""}
+    assert messages == original
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_assistant_text_content_list_final_http_body(respx_mock, monkeypatch, is_async):
