@@ -3931,6 +3931,36 @@ async def test_native_deferred_tools_send_azure_messages_to_responses_with_clien
 
 
 @pytest.mark.asyncio
+async def test_native_deferred_tools_send_github_copilot_messages_to_responses_with_client_tool_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    monkeypatch.setattr(
+        "litellm.llms.github_copilot.authenticator.Authenticator.get_api_key",
+        lambda self: "copilot-test-key",
+    )
+
+    with respx.mock(assert_all_called=True) as respx_mock:
+        upstream: Final = respx_mock.route().mock(side_effect=httpx.ConnectError("cut at the wire"))
+        with pytest.raises((openai.APIError, litellm.exceptions.APIConnectionError)):
+            await litellm.anthropic.messages.acreate(
+                max_tokens=100,
+                messages=[{"role": "user", "content": "What is the forecast for Paris?"}],
+                model="github_copilot/gpt-6.2-sol",
+                api_base="https://api.githubcopilot.com",
+                tools=_CLAUDE_CODE_TOOL_SEARCH_TOOLS,
+                model_info={"mode": "responses", "deferred_tools": "native"},
+            )
+
+    bodies: Final = [json.loads(call.request.content) for call in upstream.calls]
+    assert {call.request.url.path.rsplit("/", 1)[-1] for call in upstream.calls} == {"responses"}
+    assert {
+        tuple((tool["type"], tool.get("name"), tool.get("defer_loading")) for tool in body["tools"]) for body in bodies
+    } == {(("function", "Read", None), ("tool_search", None, None), ("function", "DeferredToolPlaceholder", True))}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model_info, extra",
     [

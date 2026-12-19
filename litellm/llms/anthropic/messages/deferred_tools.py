@@ -11,7 +11,7 @@ from .utils import local_model_name
 
 DeferredToolsMode: TypeAlias = Literal["passthrough", "native", "emulate", "drop"]
 CLAUDE_CODE_TOOL_SEARCH_NAME: Final = "ToolSearch"
-CLIENT_TOOL_SEARCH_PROVIDERS: Final = frozenset({"azure", "openai"})
+CLIENT_TOOL_SEARCH_PROVIDERS: Final = frozenset({"azure", "github_copilot", "openai"})
 DEFERRAL_REJECTING_CHAT_PROVIDERS: Final = CLIENT_TOOL_SEARCH_PROVIDERS | {"mistral"}
 
 
