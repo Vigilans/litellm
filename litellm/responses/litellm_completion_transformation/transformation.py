@@ -1028,33 +1028,118 @@ def _with_stored_compaction_as_summary(message: SessionMessage) -> tuple[Session
     return (summary_message, answer) if answer.content or answer.tool_calls else (summary_message,)
 
 
-def _call_ids_a_tool_output_can_answer(
-    latest: frozenset[str], previous_and_message: tuple[object, object]
-) -> frozenset[str]:
-    previous, message = previous_and_message
-    if _message_field(message, "role") != "assistant":
-        return latest
-    call_ids: Final = frozenset(filter(None, (_str_field(call, "id") for call in _assistant_tool_calls(message))))
-    return latest | call_ids if _message_field(previous, "role") == "assistant" else call_ids
+def _merge_tool_message_content(
+    first: object, second: object
+) -> str | list[ToolMessageContentPart]:
+    """
+    Fold a repeated output for the same ``call_id`` into the existing tool
+    message's content, keeping the same string concatenation when both are text
+    and preserving content-part blocks once any non-text part is present.
+    """
+    first_str: Final = first if isinstance(first, str) else None
+    second_str: Final = second if isinstance(second, str) else None
+    if first_str is not None and second_str is not None:
+        return first_str + second_str
+
+    blocks: list[ToolMessageContentPart] = []
+    for content in (first, second):
+        if isinstance(content, str):
+            if content:
+                blocks.append({"type": "text", "text": content})
+        elif isinstance(content, list):
+            blocks.extend(
+                cast(Sequence[ToolMessageContentPart], content)  # cast-ok: existing tool message content parts
+            )
+
+    if any(isinstance(b, Mapping) and b.get("type") != "text" for b in blocks):
+        return blocks
+    return "".join(
+        str(b.get("text") or "") for b in blocks if isinstance(b, Mapping) and b.get("type") == "text"
+    )
 
 
-def _answers_no_call(message: object, answerable_call_ids: frozenset[str]) -> bool:
-    return _message_field(message, "role") == "tool" and _tool_output_call_id(message) not in answerable_call_ids
+def _with_folded_tool_output(
+    existing: _MessageT, duplicate: object
+) -> _MessageT | ChatCompletionToolMessage | _MarkedToolMessage:
+    merged_content: Final = _merge_tool_message_content(
+        message_field(existing, "content"), message_field(duplicate, "content")
+    )
+    cache_control: Final = _validated_cache_control(
+        message_field(duplicate, "cache_control") or message_field(existing, "cache_control")
+    )
+    call_id: Final = _tool_output_call_id(existing) or ""
+    if cache_control is None:
+        return ChatCompletionToolMessage(role="tool", content=merged_content, tool_call_id=call_id)
+    return _MarkedToolMessage(
+        role="tool", content=merged_content, tool_call_id=call_id, cache_control=cache_control
+    )
 
 
 def with_unpaired_tool_outputs_as_user_turns(
     messages: Sequence[_MessageT],
-) -> tuple[_MessageT | ChatCompletionUserMessage, ...]:
-    """A tool output that answers no call of the assistant turn before it reaches the model as a user turn
-    carrying its content, since dropping it can end the conversation on an assistant turn. Back-to-back
-    assistant messages count as one turn, because a replayed reasoning item lands between a call and its output."""
-    answerable: Final = tuple(
-        accumulate(zip((None, *messages), messages), _call_ids_a_tool_output_can_answer, initial=frozenset[str]())
-    )
-    return tuple(
-        _tool_output_as_user_turn(message) if _answers_no_call(message, answerable[index]) else message
-        for index, message in enumerate(messages)
-    )
+) -> tuple[_MessageT | ChatCompletionUserMessage | ChatCompletionToolMessage | _MarkedToolMessage, ...]:
+    """Normalize tool outputs against the assistant turn directly before them:
+    - Repeated outputs for the same ``call_id`` in the same contiguous tool-result
+      run fold into one ``role="tool"`` message (Codex emits one command across
+      multiple ``custom_tool_call_output`` items sharing a ``call_id``; Gemini and
+      Anthropic reject multiple tool responses for one call).
+    - A tool output that answers no call of the immediately preceding assistant
+      turn, or arrives after a non-tool message (such as a user message) has ended
+      that tool-result run, reaches the model as a user turn carrying its content,
+      since dropping it can end the conversation on an assistant turn. Back-to-back
+      assistant messages count as one turn, because a replayed reasoning item lands
+      between a call and its output."""
+    result: list[_MessageT | ChatCompletionUserMessage | ChatCompletionToolMessage | _MarkedToolMessage] = []
+    answerable: frozenset[str] = frozenset()
+    in_tool_run = False
+    previous_role: str | None = None
+    tool_index_by_call_id: dict[str, int] = {}
+    tool_run_end: int | None = None
+
+    for message in messages:
+        role = _message_field(message, "role")
+        if role == "assistant":
+            call_ids = frozenset(filter(None, (_str_field(call, "id") for call in _assistant_tool_calls(message))))
+            answerable = answerable | call_ids if previous_role == "assistant" else call_ids
+            in_tool_run = bool(answerable)
+            tool_index_by_call_id = {}
+            tool_run_end = None
+            result.append(message)
+            previous_role = "assistant"
+            continue
+
+        if role == "tool":
+            call_id = _tool_output_call_id(message)
+            if in_tool_run and call_id and call_id in answerable:
+                existing_idx = tool_index_by_call_id.get(call_id)
+                if existing_idx is not None:
+                    result[existing_idx] = _with_folded_tool_output(result[existing_idx], message)
+                elif tool_run_end is not None:
+                    # A late output from an earlier call landed in the middle of
+                    # this turn's parallel tool results; keep every paired tool
+                    # result adjacent to its assistant call and ahead of the
+                    # late user-turn notification.
+                    result.insert(tool_run_end, message)
+                    tool_index_by_call_id[call_id] = tool_run_end
+                    tool_run_end += 1
+                else:
+                    tool_index_by_call_id[call_id] = len(result)
+                    result.append(message)
+            else:
+                if in_tool_run and tool_run_end is None:
+                    tool_run_end = len(result)
+                result.append(_tool_output_as_user_turn(message))
+            previous_role = "tool"
+            continue
+
+        in_tool_run = False
+        answerable = frozenset()
+        tool_index_by_call_id = {}
+        tool_run_end = None
+        result.append(message)
+        previous_role = role if isinstance(role, str) else None
+
+    return tuple(result)
 
 
 def _call_ids_with_a_tool_output(messages: Sequence[object]) -> frozenset[str]:
