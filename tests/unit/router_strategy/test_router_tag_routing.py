@@ -3647,3 +3647,188 @@ def test_litellm_provisioned_tags_are_not_routing_tags() -> None:
     }
 
     assert tuple(get_routing_tags_from_request_kwargs(request_kwargs)) == ("region-b",)
+
+
+@pytest.mark.asyncio()
+async def test_untagged_request_does_not_fall_through_to_audio_only_orders() -> None:
+    """When a group defines `default` deployments on order 1 and reserves orders
+    2/3 for an explicit tag such as `audio`, an untagged request must not fall
+    open into those tagged deployments after order 1 fails or cools down — even
+    with encrypted_content_affinity enabled."""
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/copilot",
+                    "api_key": "x",
+                    "mock_response": "litellm.InternalServerError",
+                    "order": 1,
+                    "tags": ["default"],
+                },
+                "model_info": {"id": "copilot-1"},
+            },
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/magpie",
+                    "api_key": "x",
+                    "mock_response": "from magpie",
+                    "order": 2,
+                    "tags": ["audio"],
+                },
+                "model_info": {"id": "magpie-2"},
+            },
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/google",
+                    "api_key": "x",
+                    "mock_response": "from google",
+                    "order": 3,
+                    "tags": ["audio"],
+                },
+                "model_info": {"id": "google-3"},
+            },
+        ],
+        enable_tag_filtering=True,
+        optional_pre_call_checks=["encrypted_content_affinity"],
+        num_retries=0,
+    )
+    try:
+        wrapped: Final = ResponsesAPIRequestUtils.wrap_encrypted_content_with_model_id("blob", "copilot-1")
+        with pytest.raises(RouterRateLimitError) as order_exc:
+            await router.acompletion(
+                model="gemini-test",
+                messages=[{"role": "user", "content": "hi"}],
+                input=[
+                    {"type": "message", "role": "user", "content": "hi"},
+                    {"type": "reasoning", "encrypted_content": wrapped},
+                ],
+            )
+        assert RouterErrors.no_deployments_with_tag_routing.value not in str(order_exc.value)
+
+        # Explicitly audio-tagged requests still enter the audio lane.
+        audio_response: Final = await router.acompletion(
+            model="gemini-test",
+            messages=[{"role": "user", "content": "hi"}],
+            metadata={"tags": ["audio"]},
+        )
+        assert audio_response.choices[0].message.content == "from magpie"
+
+        # Cooling down the default deployment must not open the audio lane to untagged traffic either,
+        # and must surface RouterRateLimitError (HTTP 429) rather than tag-routing 401.
+        router.cooldown_cache.add_deployment_to_cooldown(
+            model_id="copilot-1",
+            original_exception=RuntimeError("unavailable"),
+            exception_status=500,
+            cooldown_time=60,
+        )
+        with pytest.raises(RouterRateLimitError) as cooldown_exc:
+            await router.acompletion(
+                model="gemini-test",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+        assert RouterErrors.no_deployments_with_tag_routing.value not in str(cooldown_exc.value)
+    finally:
+        router.retire()
+
+
+@pytest.mark.asyncio()
+async def test_audio_tagged_request_falls_back_across_audio_orders() -> None:
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/copilot",
+                    "api_key": "x",
+                    "mock_response": "from copilot",
+                    "order": 1,
+                    "tags": ["default"],
+                },
+                "model_info": {"id": "copilot-1"},
+            },
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/magpie",
+                    "api_key": "x",
+                    "mock_response": "litellm.InternalServerError",
+                    "order": 2,
+                    "tags": ["audio"],
+                },
+                "model_info": {"id": "magpie-2"},
+            },
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/google",
+                    "api_key": "x",
+                    "mock_response": "from google",
+                    "order": 3,
+                    "tags": ["audio"],
+                },
+                "model_info": {"id": "google-3"},
+            },
+        ],
+        enable_tag_filtering=True,
+        optional_pre_call_checks=["encrypted_content_affinity"],
+        num_retries=0,
+    )
+    try:
+        audio_response: Final = await router.acompletion(
+            model="gemini-test",
+            messages=[{"role": "user", "content": "hi"}],
+            metadata={"tags": ["audio"]},
+        )
+        assert audio_response.choices[0].message.content == "from google"
+    finally:
+        router.retire()
+
+
+@pytest.mark.asyncio()
+async def test_untagged_request_falls_open_to_non_default_order_when_allow_fail_open_is_set() -> None:
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/copilot",
+                    "api_key": "x",
+                    "mock_response": "litellm.InternalServerError",
+                    "order": 1,
+                    "tags": ["default"],
+                },
+                "model_info": {"id": "copilot-1", "allow_fail_open": True},
+            },
+            {
+                "model_name": "gemini-test",
+                "litellm_params": {
+                    "model": "openai/magpie",
+                    "api_key": "x",
+                    "mock_response": "from magpie",
+                    "order": 2,
+                    "tags": ["audio"],
+                },
+                "model_info": {"id": "magpie-2"},
+            },
+        ],
+        enable_tag_filtering=True,
+        optional_pre_call_checks=["encrypted_content_affinity"],
+        num_retries=0,
+    )
+    try:
+        wrapped: Final = ResponsesAPIRequestUtils.wrap_encrypted_content_with_model_id("blob", "copilot-1")
+        response: Final = await router.acompletion(
+            model="gemini-test",
+            messages=[{"role": "user", "content": "hi"}],
+            input=[
+                {"type": "message", "role": "user", "content": "hi"},
+                {"type": "reasoning", "encrypted_content": wrapped},
+            ],
+        )
+        assert response.choices[0].message.content == "from magpie"
+    finally:
+        router.retire()
+

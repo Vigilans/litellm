@@ -577,6 +577,11 @@ class OptionalChecks:
                 started = _filter_call(callback, model, messages, request_kwargs, remaining)
                 if started is not None:
                     remaining = await started
+        if isinstance(request, dict):
+            if request_kwargs.get(_ENCRYPTED_PIN):
+                request[_ENCRYPTED_PIN] = True  # rebind-ok: the request dict the pick goes on to read
+            else:
+                request.pop(_ENCRYPTED_PIN, None)
         prompt_caching: Final = next((cb for cb in callbacks if isinstance(cb, PromptCachingDeploymentCheck)), None)
         if prompt_caching is None:
             return remaining, None  # pyright: ignore[reportReturnType]  # whatever the last filter returned
@@ -909,9 +914,13 @@ class RustOptionalChecks:
             return attempt_failure(error), error
         finally:
             _PICK_SCOPE.reset(pick_scope)
-        # A filter's pin lands on the request kwargs the pick goes on to read.
-        if narrowed is not request and narrowed.get(_ENCRYPTED_PIN) and isinstance(request, dict):
-            request[_ENCRYPTED_PIN] = True  # rebind-ok: the request dict the pick goes on to read
+        # A filter's pin lands on the request kwargs the pick goes on to read;
+        # clear a prior attempt's pin when this hop did not pin.
+        if isinstance(request, dict):
+            if narrowed.get(_ENCRYPTED_PIN):
+                request[_ENCRYPTED_PIN] = True  # rebind-ok: the request dict the pick goes on to read
+            else:
+                request.pop(_ENCRYPTED_PIN, None)
         kept: Final = filtered_ids(remaining, candidates)  # pyright: ignore[reportUnknownArgumentType]  # see above
         return (kept, preferred_id), None
 

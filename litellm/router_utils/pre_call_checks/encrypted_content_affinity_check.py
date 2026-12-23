@@ -563,7 +563,7 @@ class EncryptedContentAffinityCheck(CustomLogger):
                 ctx=self.ctx,
                 model=model,
                 healthy_deployments=pinned,  # pyright: ignore[reportArgumentType]  # deployment dicts
-                request_kwargs=request_kwargs,  # pyright: ignore[reportArgumentType]  # the request kwargs
+                request_kwargs={**request_kwargs, "_encrypted_content_affinity_pinned": True},  # pyright: ignore[reportArgumentType]  # the request kwargs
                 metadata_variable_name=get_metadata_variable_name_from_kwargs(request_kwargs),
                 request_deployments=self.ctx.registry().deployments(model) or pinned,  # pyright: ignore[reportArgumentType]  # deployment dicts
             )
@@ -594,6 +594,7 @@ class EncryptedContentAffinityCheck(CustomLogger):
         of replaying it to a deployment that cannot decrypt it.
         """
         request_kwargs = request_kwargs or {}
+        request_kwargs.pop("_encrypted_content_affinity_pinned", None)
         typed_healthy_deployments: Final = cast(list[dict[str, object]], healthy_deployments)
         if not self.is_enabled_for_model_group(model):
             return typed_healthy_deployments

@@ -83,6 +83,8 @@ class _RequestKwargsLike(Protocol):
     @overload
     def get(self, key: Literal["enable_tag_filtering"], /) -> bool | None: ...
     @overload
+    def get(self, key: Literal["_encrypted_content_affinity_pinned"], /) -> bool | None: ...
+    @overload
     def get(self, key: Literal["metadata", "litellm_metadata"], /) -> _MetadataLike | None: ...
     def __contains__(self, key: object, /) -> bool: ...
     @overload
@@ -402,6 +404,54 @@ def _all_deployments_or_fallback(
         return ctx.registry().deployments(model, source="all")
     except Exception:  # noqa: BLE001  # fail safe toward today's healthy-only behavior on lookup errors
         return fallback
+
+
+def _group_defines_default_tag(
+    ctx: "RoutingContext",
+    model: str,
+    request_deployments: Iterable[_DeploymentLike | _DeploymentWithModelInfo],
+) -> bool:
+    """Whether this model group configures any ``default``-tagged deployment.
+
+    Checked against the full group rather than the narrowed ``healthy_deployments``
+    pool: when an order fallback, cooldown, or affinity filter removes every
+    ``default`` deployment, an untagged request must not silently fall open into
+    deployments reserved for explicit tags (such as ``audio``).
+    """
+    if any("default" in (d.get("litellm_params", {}).get("tags") or ()) for d in request_deployments):
+        return True
+    all_deployments: Final = _all_deployments_or_fallback(ctx, model, ())
+    return any("default" in (d.get("litellm_params", {}).get("tags") or ()) for d in all_deployments)
+
+
+def _untagged_default_pool(
+    ctx: "RoutingContext",
+    model: str,
+    healthy_deployments: _DeploymentPool,
+    request_deployments: Iterable[_DeploymentLike | _DeploymentWithModelInfo],
+    *,
+    allow_pinned_non_default: bool = False,
+) -> _DeploymentPool:
+    _default_deployments_with_tags: Final = [
+        deployment
+        for deployment in healthy_deployments
+        if "default" in (deployment.get("litellm_params", {}).get("tags") or ())
+    ]
+
+    if len(_default_deployments_with_tags) > 0:
+        return _default_deployments_with_tags
+
+    if not allow_pinned_non_default and _group_defines_default_tag(ctx, model, request_deployments):
+        if _chain_allows_fail_open(healthy_deployments, request_deployments, frozenset(), frozenset(), frozenset()):
+            return healthy_deployments
+        return []
+
+    # if no default deployment is found anywhere in the group, return healthy_deployments
+    verbose_logger.debug(
+        "no tier found in metadata, returning healthy_deployments: %s",
+        healthy_deployments,
+    )
+    return healthy_deployments
 
 
 def _chain_tag_filtering_override(
@@ -737,21 +787,13 @@ async def get_deployments_for_tag(
             return new_healthy_deployments if len(new_healthy_deployments) > 0 else default_deployments
 
     # for Untagged requests use default deployments if set
-    _default_deployments_with_tags: Final = [
-        deployment
-        for deployment in healthy_deployments
-        if "default" in deployment.get("litellm_params", {}).get("tags", [])
-    ]
-
-    if len(_default_deployments_with_tags) > 0:
-        return _default_deployments_with_tags
-
-    # if no default deployment is found, return healthy_deployments
-    verbose_logger.debug(
-        "no tier found in metadata, returning healthy_deployments: %s",
+    return _untagged_default_pool(
+        ctx,
+        model,
         healthy_deployments,
+        request_deployments,
+        allow_pinned_non_default=request_kwargs.get("_encrypted_content_affinity_pinned") is True,
     )
-    return healthy_deployments
 
 
 def _tags_in_metadata(metadata: object, key: str = "tags") -> list[str]:
